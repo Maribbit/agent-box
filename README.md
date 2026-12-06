@@ -1,55 +1,147 @@
 # agent-box
 
-面向 Linux / WSL2 的 Coding Agent 会话级资源护栏与任务管理器（当前状态：**Phase 2 CLI + 内置 TUI 已实现**）。  
-Session-level resource guardrail and task manager for Coding Agents on Linux / WSL2 (Status: **Phase 2 CLI + Built-in TUI implemented**).
+[![CI](https://github.com/Maribbit/agent-box/actions/workflows/ci.yml/badge.svg)](https://github.com/Maribbit/agent-box/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Maribbit/agent-box)](https://github.com/Maribbit/agent-box/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![Platform: Linux / WSL2](https://img.shields.io/badge/platform-Linux%20%7C%20WSL2-informational)](#prerequisites)
+
+**A lightweight session-level resource guardrail and task manager for CLI Coding Agents on Linux & WSL2.**  
+> 面向 Linux / WSL2 的轻量级 Coding Agent 会话级资源护栏与任务管理器（[中文设计文档](./docs/design.zh.md) · [中文规格索引](./docs/specs/README.zh.md) · [中文贡献指南](./docs/contributing.zh.md)）。
 
 ---
 
-## 安装 / Installation
+## Why `agent-box`?
 
-在 Linux / WSL2 中任选一种方式安装：
+Running multiple Coding Agents (`claude`, `codex`, `opencode`, `gemini`, or custom shell loops) side by side on WSL2 or a Linux workstation is great—until a single runaway test suite, bundler, or leaked dev server eats all your RAM, thrashes Swap, and freezes your entire VM (taking your editor with it).
+
+**`agent-box`** wraps any CLI command in a kernel-enforced `systemd --user` transient scope (`cgroups v2`) with zero Docker overhead and a ~1.8 MB static binary:
+
+* 🛡️ **Stop the runaway child, keep your conversation** — Enforces `MemoryMax`, `MemorySwapMax=0`, `TasksMax`, optional `CPUQuota`, and `OOMPolicy=continue` by default: when a child process blows past the ceiling, the kernel OOM-kills *that child* without swap-thrashing WSL2 or wiping out your main Agent chat.
+* 🔍 **Kernel truth, no page-cache false alarms** — Reads `cgroups v2` (`anon` working set vs. reclaimable `file` cache + Linux PSI `memory.pressure`) and `/proc` directly. Running `rg` or a large build won't spam bogus memory alerts.
+* 🧹 **See every orphan & port, clean up at the right level** — Track full process trees (including `setsid`/`nohup` daemons reparented to `user@$UID.service`), listening TCP/TCPv6 ports, and workspace Git dirty counts. Sweep only child/orphan processes (`--children-only`) or tear down the whole cgroup atomically.
+* 🧩 **Agent-agnostic & composable** — Zero coupling to any specific Agent or security sandbox. Works with any CLI tool, exports a versioned JSON contract (`status --json`), and nests cleanly around external sandboxes (`bwrap`, `landrun`, `srt`, etc.).
+
+---
+
+## Quick Start
+
+### 1. Install
+
+**Prebuilt static binary (Linux / WSL2 — `x86_64` & `aarch64`, zero runtime dependencies):**
 
 ```bash
-# 方式 1：从 GitHub Releases 下载静态单二进制（零动态库依赖，支持 x86_64 / aarch64）
 curl -fsSL https://github.com/Maribbit/agent-box/releases/latest/download/install.sh | sh
-
-# 方式 2：通过 cargo-binstall 直接拉取预编译包
-cargo binstall agent-box
-
-# 方式 3：从源码构建
-cargo install --path .
 ```
 
-## 快速开始 / Quick Start
+**Or build from source (inside Linux / WSL2 with Rust installed):**
 
 ```bash
-# 1. 自检 cgroups v2、systemd 用户委托与 PSI 环境
+cargo install --git https://github.com/Maribbit/agent-box
+```
+
+### 2. Check your host environment
+
+```bash
 agent-box doctor
+```
 
-# 2. 带内存/Swap/PID 护栏运行任意 Agent 或命令（默认 MemoryMax=4G, MemorySwapMax=0, OOMPolicy=continue）
-agent-box run --mem 4G --swap 0 -- claude
+`doctor` verifies unified `cgroup2`, `systemd` PID 1, `user@$UID.service` delegation, controllers (`cpu`, `memory`, `pids`), PSI, and host Swap—and prints exact fix commands if anything is missing.
 
-# 3. 查看活跃会话、内存细分、监听端口与工作区 Git 改动（table / Schema v2 JSON）
+### 3. Run any Coding Agent inside a guardrail
+
+```bash
+# Uses defaults (MemoryMax=4G, MemorySwapMax=0, TasksMax=256, OOMPolicy=continue)
+agent-box run -- claude
+
+# Or customize per session
+agent-box run --name api-refactor --mem 2G --swap 0 --cpu 200% -- codex
+```
+
+### 4. Monitor & clean up
+
+```bash
+# Interactive dual-pane TUI task manager
+agent-box top
+
+# Snapshot table or Schema v2 JSON (for scripts / editor integrations)
 agent-box status
 agent-box status --json
 
-# 4. 启动内置交互式 TUI 任务管理器（双色内存条、进程树、孤儿标记与分级清理）
-agent-box top
+# Sweep stray test runners / orphan dev servers while keeping the main Agent alive
+agent-box kill api-refactor --children-only
 
-# 5. 命令行仅清理子进程与孤儿进程（保留主 Agent 会话），或整组连根清场
-agent-box kill <session-id> --children-only
-agent-box kill <session-id>
+# Atomic full-session teardown (eliminates double-fork / nohup orphans too)
+agent-box kill api-refactor
 ```
 
-* **`top` 快捷键**：`Tab` 切换上下焦点 · `↑/↓` 移动选中 · `k` 点杀子进程（连按两次升级 `SIGKILL`）· `c` 仅清子进程 · `K` 二次确认整组清场 · `r` 异步刷新 Git · `q` 退出。
-* **可选配置文件**：`~/.config/agent-box/config.toml`（可在 `[defaults]` 下配置 `memory_max`、`memory_swap_max`、`memory_high`、`oom_policy`、`tasks_max`、`cpu_quota`、`warn_ratio`）。
+Example `agent-box status` output:
+
+```text
+SESSION                STATUS    MEM (ANON / MAX)     PROCS    PORTS            DIRTY  CWD
+api-refactor           normal    312.4M / 2.00G       3 (1o)   :3000,:5173      4      /home/dev/backend
+```
 
 ---
 
-## 文档导航 / Documentation
+## Interactive TUI (`agent-box top`)
 
-| 文档 / Document | 简体中文 | English |
+`agent-box top` opens a dual-pane dashboard with a **Session Overview** on top (status badge, dual-color `anon` + `file` memory bar, PSI `some/full`, orphan count, listening ports, workspace dirty count) and a **Hierarchical Process Tree** below (`[root]` and `[orphan]` badges, per-PID RSS, bound ports, command line).
+
+| Key | Action |
+| :--- | :--- |
+| `Tab` | Switch focus between Sessions pane and Process Tree pane |
+| `↑` / `↓` | Move selection |
+| `k` | Send `SIGTERM` to selected PID (press `k` again on the same PID to escalate to `SIGKILL`) |
+| `c` | Sweep children & orphans of selected session (`--children-only`, keeps main Agent alive) |
+| `K` | Tear down entire session (asks for `y` / `Enter` confirmation first) |
+| `r` | Trigger immediate asynchronous Git workspace refresh |
+| `q` / `Ctrl+C` | Quit and restore terminal cleanly |
+
+---
+
+## Zero-Friction Daily Setup
+
+Put your preferred defaults in `~/.config/agent-box/config.toml`:
+
+```toml
+[defaults]
+memory_max = "4G"
+memory_swap_max = "0"
+# memory_high = "3G"       # Optional; unset by default to avoid swapless kernel reclaim stalls
+oom_policy = "continue"    # "continue" | "kill"
+tasks_max = 256
+# cpu_quota = "200%"       # Optional
+warn_ratio = 0.75          # anon / memory_max warning ratio
+```
+
+Then add shell aliases to `~/.bashrc` or `~/.zshrc` so every session is protected automatically (session names auto-generate from your current folder, e.g. `backend-a3f1`):
+
+```bash
+alias claude='agent-box run -- claude'
+alias codex='agent-box run -- codex'
+```
+
+---
+
+## Prerequisites
+
+* **OS**: Native Linux (`x86_64` / `aarch64`) or Windows **WSL2** with `systemd=true` and unified `cgroup2`.
+* **No root required**: Runs entirely under `systemd --user` with user cgroup delegation (`Delegate=yes`). Run `agent-box doctor` to verify in one second.
+
+---
+
+## Documentation / 文档导航
+
+All engineering docs and module specifications are maintained bilingually (English & 简体中文) with 1-to-1 spec-to-test traceability:
+
+| Document / 文档 | English | 简体中文 |
 | :--- | :--- | :--- |
-| **贡献指南与工程规范** / Contributing & Engineering Standards | [docs/contributing.zh.md](./docs/contributing.zh.md) | [docs/contributing.en.md](./docs/contributing.en.md) |
-| **系统架构与总体设计** / System Architecture & Design | [docs/design.zh.md](./docs/design.zh.md) | [docs/design.en.md](./docs/design.en.md) |
-| **模块规格与测试索引** / Module Specs & Test Registry | [docs/specs/README.zh.md](./docs/specs/README.zh.md) | [docs/specs/README.en.md](./docs/specs/README.en.md) |
+| **System Architecture & Design** / 系统架构与总体设计 | [docs/design.en.md](./docs/design.en.md) | [docs/design.zh.md](./docs/design.zh.md) |
+| **Module Specs & Test Registry** / 模块规格与测试索引 | [docs/specs/README.en.md](./docs/specs/README.en.md) | [docs/specs/README.zh.md](./docs/specs/README.zh.md) |
+| **Contributing & Dev Standards** / 贡献指南与工程规范 | [docs/contributing.en.md](./docs/contributing.en.md) | [docs/contributing.zh.md](./docs/contributing.zh.md) |
+
+---
+
+## License
+
+Released under the [MIT License](./LICENSE).
