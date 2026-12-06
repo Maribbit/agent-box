@@ -1,6 +1,6 @@
 [package]
 name = "agent-box"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.88"
 description = "Session-level resource guardrail and task manager for Coding Agents on Linux / WSL2"
@@ -9,7 +9,7 @@ repository = "https://github.com/Maribbit/agent-box"
 readme = "README.md"
 keywords = ["linux", "wsl", "cgroup", "agent", "tui"]
 categories = ["command-line-utilities", "os::linux-apis"]
-exclude = [".github/", "scripts/", "docs/"]
+exclude = [".github/", "scripts/", "docs/", "dist/"]
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }

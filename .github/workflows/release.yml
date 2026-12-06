@@ -134,27 +134,38 @@ jobs:
       - name: Download all built archives
         uses: actions/download-artifact@v4
         with:
-          path: dist
+          path: ${{ runner.temp }}/dist
           pattern: dist-*
           merge-multiple: true
 
       - name: Generate SHA256SUMS and include installer
+        env:
+          DIST_DIR: ${{ runner.temp }}/dist
         run: |
-          cp scripts/install.sh dist/install.sh
-          (cd dist && sha256sum agent-box-*.tar.gz > SHA256SUMS)
-          cat dist/SHA256SUMS
+          cp scripts/install.sh "${DIST_DIR}/install.sh"
+          (cd "${DIST_DIR}" && sha256sum agent-box-*.tar.gz > SHA256SUMS)
+          cat "${DIST_DIR}/SHA256SUMS"
 
-      - name: Create GitHub Release
+      - name: Create or Update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.verify.outputs.tag }}
+          DIST_DIR: ${{ runner.temp }}/dist
         run: |
-          gh release create "$TAG" \
-            dist/agent-box-*.tar.gz \
-            dist/SHA256SUMS \
-            dist/install.sh \
-            --title "agent-box ${TAG}" \
-            --generate-notes
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "${DIST_DIR}"/agent-box-*.tar.gz \
+              "${DIST_DIR}/SHA256SUMS" \
+              "${DIST_DIR}/install.sh" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "${DIST_DIR}"/agent-box-*.tar.gz \
+              "${DIST_DIR}/SHA256SUMS" \
+              "${DIST_DIR}/install.sh" \
+              --title "agent-box ${TAG}" \
+              --generate-notes
+          fi
 
       - name: Publish to crates.io (optional)
         env:
