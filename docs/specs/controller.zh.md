@@ -30,6 +30,11 @@
    * 否则逐个发送信号：默认 `SIGTERM`；传入 `--force` 时直接发送 `SIGKILL`。
 4. 不删除元数据文件，确保主 Agent 会话继续保持纳管与可观测状态。
 
+### 2.4 精准点杀单个进程（供 TUI `k` 调用）
+
+1. 校验目标会话 scope 存在，读取其 `cgroup.procs` 并确认目标 `pid` 确实属于该会话（防止误杀无关宿主机进程）。
+2. 默认发送 `SIGTERM`，`force = true` 时直接发送 `SIGKILL`；遇到 `ESRCH` 视作已退出。
+
 ## 3. 边界条件与错误处理
 
 * 向子进程发信号时遇到 `ESRCH`（进程在筛选与发送信号之间刚自然退出），视为已清理，不报错。
@@ -42,3 +47,4 @@
 | `T-CTL-001` | 会话名与 unit 名规范化解析 | 输入 `"api-1234"` 与 `"agent-box-api-1234.scope"`；以及不存在会话 `"missing"` | 前者均解析为 `(id="api-1234", unit="agent-box-api-1234.scope")`；后者返回未找到错误 | `t_ctl_001_` |
 | `T-CTL-002` | `--children-only` 目标 PID 过滤与信号选择 | 活跃 PIDs `[100, 101, 102]`，`root_pid=100`，分别测试默认与 `--force` | 目标集合严格为 `[101, 102]`（绝不包含 `100`）；默认发 `SIGTERM`，`--force` 发 `SIGKILL` | `t_ctl_002_` |
 | `T-CTL-003` | 整组清场执行器调用与元数据清理 | 注入 mock 执行器及临时元数据 `<id>.json` | 调用 `systemctl --user stop <unit>` 并移除 `<id>.json` | `t_ctl_003_` |
+| `T-CTL-004` | 单 PID 点杀的归属校验与信号升级 | 会话含 PIDs `[100, 101]`，分别点杀 `101`（默认/`force`）与外部 `999` | `101` 按标志发送 `SIGTERM`/`SIGKILL`；不属于该 scope 的 `999` 被拒绝返回 `Err` | `t_ctl_004_` |

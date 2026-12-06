@@ -19,6 +19,10 @@ pub enum KillOutcome {
         signaled_pids: Vec<u32>,
         signal: i32,
     },
+    PidSignaled {
+        pid: u32,
+        signal: i32,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -27,6 +31,8 @@ pub enum ControllerError {
     InvalidTarget(String),
     #[error("session `{0}` not found in active scopes or runtime metadata")]
     SessionNotFound(String),
+    #[error("pid {pid} does not belong to session `{session_id}`")]
+    PidNotInSession { pid: u32, session_id: String },
     #[error(
         "cannot perform --children-only: root_pid for `{0}` is unknown or no longer alive; use full teardown instead"
     )]
@@ -201,6 +207,34 @@ pub fn kill_session_with(
     Ok(KillOutcome::FullTeardown { unit })
 }
 
+/// Signals a single PID after verifying membership inside the target session's `cgroup.procs`.
+pub fn kill_single_pid_with(
+    target: &str,
+    pid: u32,
+    force: bool,
+    paths: &CollectorPaths,
+    signaler: &dyn SignalSender,
+) -> Result<KillOutcome, ControllerError> {
+    let (id, unit) = resolve_existing_session(target, paths)?;
+    let scope_dir = paths.app_slice_dir.join(&unit);
+    if !scope_dir.is_dir() {
+        return Err(ControllerError::SessionNotFound(id));
+    }
+    let active_pids = read_scope_pids(&scope_dir).map_err(|source| ControllerError::Io {
+        path: scope_dir.join("cgroup.procs").display().to_string(),
+        source,
+    })?;
+    if !active_pids.contains(&pid) {
+        return Err(ControllerError::PidNotInSession {
+            pid,
+            session_id: id,
+        });
+    }
+    let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
+    signaler.send_signal(pid, sig)?;
+    Ok(KillOutcome::PidSignaled { pid, signal: sig })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,5 +385,39 @@ mod tests {
         );
         assert_eq!(&*systemctl.stopped.borrow(), &["agent-box-api-1234.scope"]);
         assert!(!paths.runtime_dir.join("api-1234.json").exists());
+    }
+
+    /// Spec: T-CTL-004
+    #[test]
+    fn t_ctl_004_single_pid_membership_guard_and_signal_escalation() {
+        let (_tmp, paths) = make_paths_with_session("api-1234", &[100, 101], 100);
+
+        let sig_term = MockSignaler::default();
+        let out_term = kill_single_pid_with("api-1234", 101, false, &paths, &sig_term).unwrap();
+        assert_eq!(
+            out_term,
+            KillOutcome::PidSignaled {
+                pid: 101,
+                signal: libc::SIGTERM,
+            }
+        );
+        assert_eq!(&*sig_term.sent.borrow(), &[(101, libc::SIGTERM)]);
+
+        let sig_kill = MockSignaler::default();
+        let out_kill = kill_single_pid_with("api-1234", 101, true, &paths, &sig_kill).unwrap();
+        assert_eq!(
+            out_kill,
+            KillOutcome::PidSignaled {
+                pid: 101,
+                signal: libc::SIGKILL,
+            }
+        );
+        assert_eq!(&*sig_kill.sent.borrow(), &[(101, libc::SIGKILL)]);
+
+        let err = kill_single_pid_with("api-1234", 999, false, &paths, &sig_kill).unwrap_err();
+        assert!(matches!(
+            err,
+            ControllerError::PidNotInSession { pid: 999, .. }
+        ));
     }
 }

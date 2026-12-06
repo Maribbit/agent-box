@@ -30,6 +30,11 @@ Given `<name>` (accepting either bare ID `backend-a3f1` or full unit `agent-box-
    * Otherwise send `SIGTERM` by default, or `SIGKILL` when `--force` is set.
 4. Preserve the metadata file so the surviving main Agent session stays tracked.
 
+### 2.4 Targeted Single-PID Kill (for TUI `k`)
+
+1. Verify the target session scope exists, read its `cgroup.procs`, and assert that `pid` belongs to that scope (preventing accidental signaling of unrelated host processes).
+2. Send `SIGTERM` by default or `SIGKILL` when `force = true`; treat `ESRCH` as already terminated.
+
 ## 3. Edge Cases & Error Handling
 
 * `ESRCH` races (a child exited between scanning `cgroup.procs` and signaling) are treated as already terminated without failing.
@@ -42,3 +47,4 @@ Given `<name>` (accepting either bare ID `backend-a3f1` or full unit `agent-box-
 | `T-CTL-001` | Session ID & unit normalization and not-found error | Inputs `"api-1234"`, `"agent-box-api-1234.scope"`, and non-existent `"missing"` | Both valid inputs resolve to `("api-1234", "agent-box-api-1234.scope")`; `"missing"` returns error | `t_ctl_001_` |
 | `T-CTL-002` | `--children-only` PID filtering & signal selection | Active PIDs `[100, 101, 102]`, `root_pid=100`, tested with default and `--force` | Target PIDs equal `[101, 102]` (never `100`); default sends `SIGTERM`, `--force` sends `SIGKILL` | `t_ctl_002_` |
 | `T-CTL-003` | Full teardown command invocation & metadata removal | Mock runner + temp `<id>.json` | Invokes `systemctl --user stop <unit>` and deletes `<id>.json` | `t_ctl_003_` |
+| `T-CTL-004` | Single-PID membership guard & signal escalation | Session with PIDs `[100, 101]`; kill `101` (default/`force`) and outside PID `999` | `101` receives `SIGTERM`/`SIGKILL` accordingly; outside PID `999` is rejected with `Err` | `t_ctl_004_` |

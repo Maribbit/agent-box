@@ -6,9 +6,7 @@
 
 ## 1. 范围与职责
 
-`COL` 模块负责无外部子进程依赖地读取 `cgroups v2`、`/proc` 与运行态元数据目录，组装全量会话快照（含内存细分、PSI 压力、进程树与孤儿判定、健康状态评级），并执行失效元数据自动回收（GC）。
-
-在 Phase 1 中，`ports` 固定输出空数组 `[]`，`workspace_dirty_files` 固定输出 `null`（留待 Phase 2 实现端口与异步 Git 采集）。
+`COL` 模块负责无外部子进程依赖地读取 `cgroups v2`、`/proc`（含 `/proc/net/tcp{,6}` 监听端口映射）与运行态元数据目录，组装全量会话快照（含内存细分、PSI 压力、进程树与孤儿判定、端口归属、健康状态评级），并通过按 CWD 去重的异步/限时 `git status --porcelain` 补充工作区改动数，同时执行失效元数据自动回收（GC）。
 
 ## 2. 核心规则与行为定义
 
@@ -44,6 +42,18 @@
    * `root_alive`：当 `root_pid` 存在且 `root_pid ∈ S` 时为 `true`，否则为 `false`。
    * `is_orphan`：当 `!S.contains(&ppid)` 且 `Some(pid) != root_pid` 时为 `true`（准确捕获被 `user@$UID.service` subreaper 收养且 `PPID != 1` 的脱壳孤儿进程）。
 
+### 2.4 监听端口映射
+
+1. 读取 `<proc_root>/net/tcp` 与 `<proc_root>/net/tcp6`，筛选状态字段为 `0A`（`TCP_LISTEN`）的条目，解析本地 IP、端口与 `inode`（IPv4/IPv6 十六进制按 Linux 内核本机字节序解码，端口按大端十六进制解码）。
+2. 遍历活跃 PID 的 `<proc_root>/<pid>/fd/*` 符号链接目标，匹配 `socket:[<inode>]` 后绑定 `(port, proto, addr, pid)`，按 `(port, proto, pid)` 升序排序并去重。
+3. 支持通过采集选项按需跳过或独立低频节流（供 TUI 降低高频轮询 FD 开销）。
+
+### 2.5 工作区 Git 影响面（按 CWD 去重 + 限时保护）
+
+1. 对活跃会话的非空 `cwd` 去重后，针对每个唯一目录执行 `git -C <cwd> status --porcelain`（带超时保护，默认 2 秒）。
+2. 若目标目录处于 Git 仓库中，返回非空输出行数作为 `Some(count)`；若非 Git 仓库、目录不存在或执行超时，降级返回 `None`，不阻断其余采集。
+3. 在 TUI 等高频刷新场景下，支持外部传入异步缓存的 `cwd -> Option<u64>` 映射表，避免主渲染循环阻塞。
+
 ## 3. 边界条件与错误处理
 
 * 遍历 `/proc/<pid>/*` 时若遇到进程瞬时退出造成的 `NotFound` (`ENOENT`) 或 `ESRCH`，静默跳过该 PID，不得导致整次快照采集失败。
@@ -60,3 +70,5 @@
 | `T-COL-004` | 过期元数据自动 GC 与无元数据 scope 降级 | runtime 含死 scope 的 `dead.json`；cgroup 含无 JSON 的 `agent-box-orphan-only.scope` | `dead.json` 被自动删除；无 JSON 的活跃 scope 仍出现在快照中且 `root_pid=None` | `t_col_004_` |
 | `T-COL-005` | `/proc/<pid>` 瞬时消失（`ENOENT`）容错 | `cgroup.procs` 包含一个无对应 `/proc/<pid>` 目录的刚退出 PID | 采集不报错返回 `Ok`，自动跳过已消失 PID 并完整返回其余进程 | `t_col_005_` |
 | `T-COL-006` | `systemd-run` 启动竞态期保护元数据不被 GC 误删 | runtime 含 `starting.json`（`root_pid=400`），其 scope 尚未建立但 `/proc/400` 存活 | `starting.json` 不被 GC 删除 | `t_col_006_` |
+| `T-COL-007` | `/proc/net/tcp{,6}` 监听端口解析与 PID FD 绑定 | 合成 `tcp`/`tcp6`（含 `0A` LISTEN 与 `01` ESTABLISHED）及进程 `fd` 指向 `socket:[inode]` | 精准解析 IPv4 (`127.0.0.1`) 与 IPv6 (`::`/`::1`) 监听端口并绑定到对应 PID，忽略非 LISTEN 条目 | `t_col_007_` |
+| `T-COL-008` | 按 CWD 去重的 Git 脏文件统计与非仓库降级 | 临时干净仓库、含修改/未跟踪文件的脏仓库、及普通非 Git 目录 | 干净仓库返回 `Some(0)`、脏仓库返回精确改动数、非 Git 目录返回 `None` 且共享 CWD 去重复用 | `t_col_008_` |

@@ -6,6 +6,7 @@ use crate::controller::{KillOutcome, RealSignalSender, RealSystemctlRunner, kill
 use crate::doctor::{evaluate_environment, probe_host_environment, render_doctor_report};
 use crate::launcher::run_session;
 use crate::paths::{default_app_slice_dir, default_config_path, default_runtime_dir};
+use crate::tui::run_tui;
 
 #[derive(Debug, Parser, PartialEq)]
 #[command(
@@ -45,6 +46,12 @@ pub enum Commands {
         #[arg(long)]
         force: bool,
     },
+    /// Launch interactive TUI task manager (`ratatui`)
+    Top {
+        /// Polling refresh interval in milliseconds (minimum 100ms)
+        #[arg(long = "interval-ms", default_value_t = 500)]
+        interval_ms: u64,
+    },
 }
 
 #[derive(Debug, Args, PartialEq)]
@@ -75,7 +82,7 @@ pub struct RunArgs {
     pub cmd: Vec<String>,
 }
 
-fn format_bytes_human(bytes: u64) -> String {
+pub fn format_bytes_human(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = 1024.0 * KIB;
     const GIB: f64 = 1024.0 * MIB;
@@ -98,8 +105,8 @@ pub fn render_status_table(snapshot: &StatusSnapshot) -> String {
     }
 
     let mut out = format!(
-        "{:<22} {:<9} {:<24} {:<6} {}\n",
-        "SESSION", "STATUS", "MEM (ANON / MAX)", "PROCS", "CWD"
+        "{:<22} {:<9} {:<20} {:<8} {:<16} {:<6} {}\n",
+        "SESSION", "STATUS", "MEM (ANON / MAX)", "PROCS", "PORTS", "DIRTY", "CWD"
     );
     for s in &snapshot.sessions {
         let status = match s.status {
@@ -120,11 +127,27 @@ pub fn render_status_table(snapshot: &StatusSnapshot) -> String {
         } else {
             s.processes.len().to_string()
         };
+        let mut unique_ports: Vec<u16> = s.ports.iter().map(|p| p.port).collect();
+        unique_ports.sort_unstable();
+        unique_ports.dedup();
+        let ports_col = if unique_ports.is_empty() {
+            "-".to_string()
+        } else {
+            unique_ports
+                .iter()
+                .map(|p| format!(":{p}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let dirty_col = s
+            .workspace_dirty_files
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "-".to_string());
         let cwd_col = if s.cwd.is_empty() { "-" } else { &s.cwd };
 
         out.push_str(&format!(
-            "{:<22} {:<9} {:<24} {:<6} {}\n",
-            s.id, status, mem_col, proc_col, cwd_col
+            "{:<22} {:<9} {:<20} {:<8} {:<16} {:<6} {}\n",
+            s.id, status, mem_col, proc_col, ports_col, dirty_col, cwd_col
         ));
     }
     out
@@ -238,8 +261,27 @@ pub fn execute_cli() -> i32 {
                     }
                     0
                 }
+                Ok(KillOutcome::PidSignaled { pid, signal }) => {
+                    let sig_name = if signal == libc::SIGKILL {
+                        "SIGKILL"
+                    } else {
+                        "SIGTERM"
+                    };
+                    println!("Sent {sig_name} to pid {pid}.");
+                    0
+                }
                 Err(e) => {
                     eprintln!("kill error: {e}");
+                    1
+                }
+            }
+        }
+        Commands::Top { interval_ms } => {
+            let paths = CollectorPaths::host_default();
+            match run_tui(&paths, interval_ms.max(100)) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("tui error: {e}");
                     1
                 }
             }
@@ -372,5 +414,84 @@ mod tests {
 
         let rendered = render_status_table(&empty);
         assert!(rendered.contains("No active agent-box sessions"));
+    }
+
+    /// Spec: T-CLI-004
+    #[test]
+    fn t_cli_004_top_subcommand_and_status_table_ports_git() {
+        let top_default = Cli::try_parse_from(["agent-box", "top"]).unwrap();
+        assert_eq!(top_default.command, Commands::Top { interval_ms: 500 });
+
+        let top_custom =
+            Cli::try_parse_from(["agent-box", "top", "--interval-ms", "1000"]).unwrap();
+        assert_eq!(top_custom.command, Commands::Top { interval_ms: 1000 });
+
+        let snap = StatusSnapshot {
+            schema_version: 2,
+            timestamp: "2026-12-06T18:50:00+08:00".to_string(),
+            sessions: vec![SessionSnapshot {
+                id: "web-1234".to_string(),
+                unit: "agent-box-web-1234.scope".to_string(),
+                cwd: "/home/admin/web".to_string(),
+                cmd: "claude".to_string(),
+                root_pid: Some(100),
+                root_alive: true,
+                created_at: Some("2026-12-06T18:45:00+08:00".to_string()),
+                status: SessionStatus::Normal,
+                memory: MemoryMetrics {
+                    current_bytes: 2 * 1024 * 1024,
+                    anon_bytes: 1024 * 1024,
+                    file_bytes: 1024 * 1024,
+                    high_bytes: None,
+                    max_bytes: Some(1024 * 1024 * 1024),
+                    swap_current_bytes: 0,
+                    swap_max_bytes: Some(0),
+                    psi_some_avg10: 0.0,
+                    psi_full_avg10: 0.0,
+                    oom_kills: 0,
+                },
+                tasks: TasksMetrics {
+                    current: 2,
+                    max: Some(256),
+                },
+                ports: vec![
+                    crate::collector::PortBinding {
+                        port: 3000,
+                        proto: "tcp6".to_string(),
+                        addr: "::".to_string(),
+                        pid: 101,
+                    },
+                    crate::collector::PortBinding {
+                        port: 5173,
+                        proto: "tcp".to_string(),
+                        addr: "127.0.0.1".to_string(),
+                        pid: 101,
+                    },
+                ],
+                workspace_dirty_files: Some(4),
+                processes: vec![
+                    ProcessInfo {
+                        pid: 100,
+                        ppid: 195,
+                        cmd: "claude".to_string(),
+                        rss_bytes: 1024,
+                        is_orphan: false,
+                    },
+                    ProcessInfo {
+                        pid: 101,
+                        ppid: 100,
+                        cmd: "node vite".to_string(),
+                        rss_bytes: 2048,
+                        is_orphan: false,
+                    },
+                ],
+            }],
+        };
+
+        let table = render_status_table(&snap);
+        assert!(table.contains("PORTS"));
+        assert!(table.contains("DIRTY"));
+        assert!(table.contains(":3000,:5173"));
+        assert!(table.contains(" 4 "));
     }
 }

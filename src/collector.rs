@@ -1,7 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use thiserror::Error;
@@ -11,6 +15,29 @@ use crate::launcher::SessionMetadata;
 use crate::paths::{
     default_app_slice_dir, default_runtime_dir, id_from_unit_name, now_rfc3339, unit_name_for_id,
 };
+
+pub const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone)]
+pub struct CollectOptions<'a> {
+    pub include_ports: bool,
+    pub include_git: bool,
+    pub git_timeout: Duration,
+    pub cached_ports: Option<&'a HashMap<u32, Vec<PortBinding>>>,
+    pub cached_git: Option<&'a HashMap<String, Option<u64>>>,
+}
+
+impl Default for CollectOptions<'_> {
+    fn default() -> Self {
+        Self {
+            include_ports: true,
+            include_git: true,
+            git_timeout: DEFAULT_GIT_TIMEOUT,
+            cached_ports: None,
+            cached_git: None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectorPaths {
@@ -337,8 +364,255 @@ fn load_and_gc_metadata(
     meta_by_unit
 }
 
-/// Collects a full `StatusSnapshot` from cgroupfs, `/proc`, and runtime metadata (with GC).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ListeningSocket {
+    port: u16,
+    proto: String,
+    addr: String,
+}
+
+fn decode_ipv4_hex(hex: &str) -> Option<String> {
+    if hex.len() != 8 {
+        return None;
+    }
+    let val = u32::from_str_radix(hex, 16).ok()?;
+    let bytes = val.to_ne_bytes();
+    Some(Ipv4Addr::from(bytes).to_string())
+}
+
+fn decode_ipv6_hex(hex: &str) -> Option<String> {
+    if hex.len() != 32 {
+        return None;
+    }
+    let mut octets = [0u8; 16];
+    for i in 0..4 {
+        let word = u32::from_str_radix(&hex[i * 8..(i + 1) * 8], 16).ok()?;
+        let bytes = word.to_ne_bytes();
+        octets[i * 4..i * 4 + 4].copy_from_slice(&bytes);
+    }
+    Some(Ipv6Addr::from(octets).to_string())
+}
+
+fn parse_proc_net_listen_table(
+    content: &str,
+    proto: &str,
+    is_ipv6: bool,
+    out: &mut HashMap<u64, ListeningSocket>,
+) {
+    // Format: sl local_address rem_address st ... inode
+    for line in content.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 10 {
+            continue;
+        }
+        // 0A == TCP_LISTEN
+        if !fields[3].eq_ignore_ascii_case("0A") {
+            continue;
+        }
+        let Some((ip_hex, port_hex)) = fields[1].split_once(':') else {
+            continue;
+        };
+        let Ok(port) = u16::from_str_radix(port_hex, 16) else {
+            continue;
+        };
+        let Ok(inode) = fields[9].parse::<u64>() else {
+            continue;
+        };
+        if inode == 0 {
+            continue;
+        }
+        let addr = if is_ipv6 {
+            decode_ipv6_hex(ip_hex)
+        } else {
+            decode_ipv4_hex(ip_hex)
+        };
+        let Some(addr) = addr else {
+            continue;
+        };
+        out.insert(
+            inode,
+            ListeningSocket {
+                port,
+                proto: proto.to_string(),
+                addr,
+            },
+        );
+    }
+}
+
+/// Scans `<proc_root>/net/tcp{,6}` and `<proc_root>/<pid>/fd/*` to map listening sockets to PIDs.
+pub fn collect_ports_for_pids(
+    proc_root: &Path,
+    pids: &HashSet<u32>,
+) -> HashMap<u32, Vec<PortBinding>> {
+    let mut result: HashMap<u32, Vec<PortBinding>> = HashMap::new();
+    if pids.is_empty() {
+        return result;
+    }
+
+    let mut listen_by_inode: HashMap<u64, ListeningSocket> = HashMap::new();
+    if let Ok(tcp) = fs::read_to_string(proc_root.join("net/tcp")) {
+        parse_proc_net_listen_table(&tcp, "tcp", false, &mut listen_by_inode);
+    }
+    if let Ok(tcp6) = fs::read_to_string(proc_root.join("net/tcp6")) {
+        parse_proc_net_listen_table(&tcp6, "tcp6", true, &mut listen_by_inode);
+    }
+    if listen_by_inode.is_empty() {
+        return result;
+    }
+
+    for &pid in pids {
+        let fd_dir = proc_root.join(pid.to_string()).join("fd");
+        let Ok(entries) = fs::read_dir(&fd_dir) else {
+            continue;
+        };
+        let mut bindings = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(target) = fs::read_link(entry.path()) else {
+                continue;
+            };
+            let Some(target_str) = target.to_str() else {
+                continue;
+            };
+            let Some(inode_str) = target_str
+                .strip_prefix("socket:[")
+                .and_then(|s| s.strip_suffix(']'))
+            else {
+                continue;
+            };
+            let Ok(inode) = inode_str.parse::<u64>() else {
+                continue;
+            };
+            if let Some(sock) = listen_by_inode.get(&inode) {
+                bindings.push(PortBinding {
+                    port: sock.port,
+                    proto: sock.proto.clone(),
+                    addr: sock.addr.clone(),
+                    pid,
+                });
+            }
+        }
+        if !bindings.is_empty() {
+            bindings.sort_by(|a, b| {
+                a.port
+                    .cmp(&b.port)
+                    .then_with(|| a.proto.cmp(&b.proto))
+                    .then_with(|| a.addr.cmp(&b.addr))
+                    .then_with(|| a.pid.cmp(&b.pid))
+            });
+            bindings.dedup();
+            result.insert(pid, bindings);
+        }
+    }
+
+    result
+}
+
+/// Runs `git -C <cwd> status --porcelain` with a hard timeout, returning `Some(dirty_lines)` or `None`.
+pub fn query_git_dirty_count(cwd: &Path, timeout: Duration) -> Option<u64> {
+    if !cwd.is_dir() {
+        return None;
+    }
+    let mut child = Command::new("git")
+        .args(["-C"])
+        .arg(cwd)
+        .args(["status", "--porcelain"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    let mut stdout = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut buf = String::new();
+        let _ = stdout.read_to_string(&mut buf);
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let output = reader.join().unwrap_or_default();
+                if !status.success() {
+                    return None;
+                }
+                let count = output.lines().filter(|l| !l.trim().is_empty()).count() as u64;
+                return Some(count);
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return None;
+            }
+        }
+    }
+}
+
+/// Deduplicates non-empty CWDs and queries Git dirty file counts in parallel.
+pub fn collect_git_dirty_counts(
+    cwds: &[String],
+    timeout: Duration,
+) -> HashMap<String, Option<u64>> {
+    let unique: Vec<String> = {
+        let mut set = HashSet::new();
+        cwds.iter()
+            .filter(|c| !c.is_empty())
+            .filter(|c| set.insert((*c).clone()))
+            .cloned()
+            .collect()
+    };
+
+    let mut results = HashMap::with_capacity(unique.len());
+    if unique.is_empty() {
+        return results;
+    }
+    if unique.len() == 1 {
+        let cwd = unique.into_iter().next().unwrap();
+        let count = query_git_dirty_count(Path::new(&cwd), timeout);
+        results.insert(cwd, count);
+        return results;
+    }
+
+    let handles: Vec<_> = unique
+        .into_iter()
+        .map(|cwd| {
+            thread::spawn(move || {
+                let count = query_git_dirty_count(Path::new(&cwd), timeout);
+                (cwd, count)
+            })
+        })
+        .collect();
+
+    for h in handles {
+        if let Ok((cwd, count)) = h.join() {
+            results.insert(cwd, count);
+        }
+    }
+    results
+}
+
+/// Collects a full `StatusSnapshot` with default Phase 2 options (ports + deduplicated Git status).
 pub fn collect_status(paths: &CollectorPaths) -> Result<StatusSnapshot, CollectorError> {
+    collect_status_with_options(paths, &CollectOptions::default())
+}
+
+/// Collects a `StatusSnapshot` with configurable port/Git sampling and optional caches.
+pub fn collect_status_with_options(
+    paths: &CollectorPaths,
+    options: &CollectOptions<'_>,
+) -> Result<StatusSnapshot, CollectorError> {
     let mut active_scopes: Vec<(String, String, PathBuf)> = Vec::new();
     if let Ok(entries) = fs::read_dir(&paths.app_slice_dir) {
         for entry in entries.flatten() {
@@ -359,6 +633,8 @@ pub fn collect_status(paths: &CollectorPaths) -> Result<StatusSnapshot, Collecto
         load_and_gc_metadata(&paths.runtime_dir, &paths.proc_root, &active_units);
 
     let mut sessions = Vec::with_capacity(active_scopes.len());
+    let mut all_active_pids: HashSet<u32> = HashSet::new();
+
     for (id, unit, scope_dir) in active_scopes {
         let meta = meta_by_unit.remove(&unit);
         let warn_ratio = meta
@@ -396,6 +672,7 @@ pub fn collect_status(paths: &CollectorPaths) -> Result<StatusSnapshot, Collecto
         };
 
         let pid_set: HashSet<u32> = pids.iter().copied().collect();
+        all_active_pids.extend(&pid_set);
         let processes: Vec<ProcessInfo> = pids
             .iter()
             .filter_map(|&pid| read_process_info(&paths.proc_root, pid, &pid_set, root_pid))
@@ -426,6 +703,57 @@ pub fn collect_status(paths: &CollectorPaths) -> Result<StatusSnapshot, Collecto
             workspace_dirty_files: None,
             processes,
         });
+    }
+
+    // Attach listening ports (from cache or fresh scan)
+    let owned_ports;
+    let ports_by_pid = if let Some(cached) = options.cached_ports {
+        Some(cached)
+    } else if options.include_ports {
+        owned_ports = collect_ports_for_pids(&paths.proc_root, &all_active_pids);
+        Some(&owned_ports)
+    } else {
+        None
+    };
+
+    if let Some(port_map) = ports_by_pid {
+        for s in &mut sessions {
+            let mut session_ports = Vec::new();
+            for p in &s.processes {
+                if let Some(pb) = port_map.get(&p.pid) {
+                    session_ports.extend(pb.iter().cloned());
+                }
+            }
+            session_ports.sort_by(|a, b| {
+                a.port
+                    .cmp(&b.port)
+                    .then_with(|| a.proto.cmp(&b.proto))
+                    .then_with(|| a.addr.cmp(&b.addr))
+                    .then_with(|| a.pid.cmp(&b.pid))
+            });
+            session_ports.dedup();
+            s.ports = session_ports;
+        }
+    }
+
+    // Attach workspace Git dirty file counts (from cache or deduplicated query)
+    let owned_git;
+    let git_by_cwd = if let Some(cached) = options.cached_git {
+        Some(cached)
+    } else if options.include_git {
+        let cwds: Vec<String> = sessions.iter().map(|s| s.cwd.clone()).collect();
+        owned_git = collect_git_dirty_counts(&cwds, options.git_timeout);
+        Some(&owned_git)
+    } else {
+        None
+    };
+
+    if let Some(git_map) = git_by_cwd {
+        for s in &mut sessions {
+            if let Some(&dirty) = git_map.get(&s.cwd) {
+                s.workspace_dirty_files = dirty;
+            }
+        }
     }
 
     sessions.sort_by(|a, b| match (&a.created_at, &b.created_at) {
@@ -726,5 +1054,152 @@ mod tests {
         let snap = collect_status(&host.paths).unwrap();
         assert!(snap.sessions.is_empty());
         assert!(host.paths.runtime_dir.join("starting.json").exists());
+    }
+
+    /// Spec: T-COL-007
+    #[test]
+    fn t_col_007_proc_net_tcp_listen_parsing_and_pid_fd_binding() {
+        use std::os::unix::fs::symlink;
+
+        let host = SyntheticHost::new();
+        host.add_scope(ScopeFixture {
+            id: "web",
+            max: "8192",
+            anon: 200,
+            file: 50,
+            some_avg10: "0.00",
+            full_avg10: "0.00",
+            oom_kill: 0,
+            procs: &[500, 501],
+        });
+        host.add_proc(500, 195, "claude", "claude", 64);
+        host.add_proc(501, 500, "node", "node vite", 128);
+        host.add_meta("web", 500, "2026-12-06T18:00:00+08:00");
+
+        let net_dir = host.paths.proc_root.join("net");
+        fs::create_dir_all(&net_dir).unwrap();
+        // 0100007F:1435 -> 127.0.0.1:5173 (0A = LISTEN), 0100007F:1F90 -> 127.0.0.1:8080 (01 = ESTABLISHED, ignored)
+        fs::write(
+            net_dir.join("tcp"),
+            concat!(
+                "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+                "   0: 0100007F:1435 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 90001 1 0 100 0 0 10 0\n",
+                "   1: 0100007F:1F90 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1000        0 90002 1 0 100 0 0 10 0\n"
+            ),
+        )
+        .unwrap();
+        // 00000000000000000000000000000000:0BB8 -> :::3000 (0A = LISTEN)
+        // 00000000000000000000000001000000:0BB9 -> ::1:3001 (0A = LISTEN)
+        fs::write(
+            net_dir.join("tcp6"),
+            concat!(
+                "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+                "   0: 00000000000000000000000000000000:0BB8 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 90003 1 0 100 0 0 10 0\n",
+                "   1: 00000000000000000000000001000000:0BB9 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 90004 1 0 100 0 0 10 0\n"
+            ),
+        )
+        .unwrap();
+
+        let fd_dir = host.paths.proc_root.join("501/fd");
+        fs::create_dir_all(&fd_dir).unwrap();
+        symlink("socket:[90001]", fd_dir.join("3")).unwrap();
+        symlink("socket:[90002]", fd_dir.join("4")).unwrap(); // ESTABLISHED -> ignored
+        symlink("socket:[90003]", fd_dir.join("5")).unwrap();
+        symlink("socket:[90004]", fd_dir.join("6")).unwrap();
+        symlink("/dev/null", fd_dir.join("7")).unwrap();
+
+        let snap = collect_status(&host.paths).unwrap();
+        assert_eq!(snap.sessions.len(), 1);
+        assert_eq!(
+            snap.sessions[0].ports,
+            vec![
+                PortBinding {
+                    port: 3000,
+                    proto: "tcp6".to_string(),
+                    addr: "::".to_string(),
+                    pid: 501,
+                },
+                PortBinding {
+                    port: 3001,
+                    proto: "tcp6".to_string(),
+                    addr: "::1".to_string(),
+                    pid: 501,
+                },
+                PortBinding {
+                    port: 5173,
+                    proto: "tcp".to_string(),
+                    addr: "127.0.0.1".to_string(),
+                    pid: 501,
+                },
+            ]
+        );
+    }
+
+    /// Spec: T-COL-008
+    #[test]
+    fn t_col_008_deduplicated_git_dirty_counts_and_non_repo_fallback() {
+        let tmp = TempDir::new().unwrap();
+        let clean_repo = tmp.path().join("clean");
+        let dirty_repo = tmp.path().join("dirty");
+        let plain_dir = tmp.path().join("plain");
+        fs::create_dir_all(&clean_repo).unwrap();
+        fs::create_dir_all(&dirty_repo).unwrap();
+        fs::create_dir_all(&plain_dir).unwrap();
+
+        let init_repo = |dir: &Path| {
+            let status = Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(dir)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            Command::new("git")
+                .args(["config", "user.name", "test"])
+                .current_dir(dir)
+                .status()
+                .unwrap();
+            Command::new("git")
+                .args(["config", "user.email", "test@example.com"])
+                .current_dir(dir)
+                .status()
+                .unwrap();
+            fs::write(dir.join("a.txt"), "hello\n").unwrap();
+            Command::new("git")
+                .args(["add", "a.txt"])
+                .current_dir(dir)
+                .status()
+                .unwrap();
+            Command::new("git")
+                .args(["commit", "-q", "-m", "init"])
+                .current_dir(dir)
+                .status()
+                .unwrap();
+        };
+
+        init_repo(&clean_repo);
+        init_repo(&dirty_repo);
+        // Create 1 modified + 1 untracked file => 2 dirty entries
+        fs::write(dirty_repo.join("a.txt"), "modified\n").unwrap();
+        fs::write(dirty_repo.join("b.txt"), "untracked\n").unwrap();
+
+        let clean_str = clean_repo.display().to_string();
+        let dirty_str = dirty_repo.display().to_string();
+        let plain_str = plain_dir.display().to_string();
+
+        // Pass duplicate `dirty_str` to verify deduplication
+        let map = collect_git_dirty_counts(
+            &[
+                clean_str.clone(),
+                dirty_str.clone(),
+                dirty_str.clone(),
+                plain_str.clone(),
+            ],
+            DEFAULT_GIT_TIMEOUT,
+        );
+
+        assert_eq!(map.len(), 3);
+        assert_eq!(map.get(&clean_str).copied(), Some(Some(0)));
+        assert_eq!(map.get(&dirty_str).copied(), Some(Some(2)));
+        assert_eq!(map.get(&plain_str).copied(), Some(None));
     }
 }

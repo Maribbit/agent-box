@@ -6,9 +6,7 @@
 
 ## 1. Scope & Responsibilities
 
-The `COL` module reads `cgroups v2`, `/proc`, and transient runtime metadata without spawning external subprocesses, assembling active session snapshots (memory breakdown, PSI pressure, process tree with orphan detection, and health classification) while garbage-collecting stale metadata.
-
-In Phase 1, `ports` defaults to `[]` and `workspace_dirty_files` defaults to `null` (populated in Phase 2).
+The `COL` module reads `cgroups v2`, `/proc` (including `/proc/net/tcp{,6}` listening port bindings), and transient runtime metadata without spawning process-inspection subprocesses, assembling active session snapshots (memory breakdown, PSI pressure, process tree with orphan detection, listening ports, and health classification), supplementing workspace Git dirty counts via deduplicated timeout-guarded `git status --porcelain`, and garbage-collecting stale metadata.
 
 ## 2. Normative Rules & Behavior
 
@@ -44,6 +42,18 @@ In Phase 1, `ports` defaults to `[]` and `workspace_dirty_files` defaults to `nu
    * `root_alive`: `true` iff `root_pid` is `Some(r)` and `r ∈ S`.
    * `is_orphan`: `true` iff `!S.contains(&ppid)` and `Some(pid) != root_pid` (accurately flagging detached processes reparented to `user@$UID.service` with `PPID != 1`).
 
+### 2.4 Listening Port Mapping
+
+1. Read `<proc_root>/net/tcp` and `<proc_root>/net/tcp6`, filtering rows with state `0A` (`TCP_LISTEN`), decoding local IP, port, and `inode` (IPv4/IPv6 hex decoded in Linux host 32-bit word order; port decoded as big-endian hex).
+2. Inspect `<proc_root>/<pid>/fd/*` symlinks for active PIDs, matching `socket:[<inode>]` targets to bind `(port, proto, addr, pid)`, sorted by `(port, proto, pid)` and deduplicated.
+3. Support collection options to skip or rate-limit FD scans independently (keeping high-frequency TUI ticks fast).
+
+### 2.5 Workspace Git Blast Radius (Deduplicated & Timeout-Guarded)
+
+1. Deduplicate non-empty session `cwd` values and execute `git -C <cwd> status --porcelain` with a timeout guard (default 2s).
+2. Count non-empty output lines as `Some(count)` for Git repositories; gracefully degrade to `None` for non-Git directories, missing paths, or timeouts without failing snapshot collection.
+3. Accept externally cached asynchronous `cwd -> Option<u64>` maps so TUI rendering never blocks on Git I/O.
+
 ## 3. Edge Cases & Error Handling
 
 * `NotFound` (`ENOENT`) or `ESRCH` races when reading `/proc/<pid>/*` for short-lived processes must be skipped silently without failing the snapshot.
@@ -60,3 +70,5 @@ In Phase 1, `ports` defaults to `[]` and `workspace_dirty_files` defaults to `nu
 | `T-COL-004` | Stale metadata GC & metadata-less scope fallback | Runtime has `dead.json` for missing scope; cgroup has `agent-box-orphan-only.scope` with no JSON | `dead.json` is deleted; active scope without JSON is still returned with `root_pid=None` | `t_col_004_` |
 | `T-COL-005` | Transient `/proc/<pid>` disappearance (`ENOENT`) tolerance | `cgroup.procs` lists a vanished PID lacking `/proc/<pid>` | Collection returns `Ok`, skips missing PID, and returns remaining processes intact | `t_col_005_` |
 | `T-COL-006` | Startup race preserves metadata while `root_pid` is alive | Runtime has `starting.json` (`root_pid=400`), scope dir absent, `/proc/400` alive | `starting.json` is preserved and not deleted by GC | `t_col_006_` |
+| `T-COL-007` | `/proc/net/tcp{,6}` LISTEN parsing & PID FD binding | Synthetic `tcp`/`tcp6` (both `0A` LISTEN and `01` ESTABLISHED) plus PID `fd` symlinks to `socket:[inode]` | Decodes IPv4 (`127.0.0.1`) & IPv6 (`::`/`::1`) LISTEN ports bound to PIDs and ignores non-LISTEN rows | `t_col_007_` |
+| `T-COL-008` | Deduplicated Git dirty count & non-repo fallback | Clean temp Git repo, dirty repo with modified/untracked files, and non-Git directory | Returns `Some(0)` for clean repo, exact count for dirty repo, `None` for non-Git dir, deduplicating shared CWDs | `t_col_008_` |

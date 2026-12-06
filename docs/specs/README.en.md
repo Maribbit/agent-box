@@ -19,10 +19,10 @@ Per the standards in the [Contributing Guide](../contributing.en.md):
 | `CFG` | Config & Session Naming | [config.zh.md](./config.zh.md) / [config.en.md](./config.en.md) | `config.toml` parsing, byte-unit parsing, CLI override precedence, default session ID generation | Implemented (Phase 1) |
 | `DOC` | Environment Diagnostics | [doctor.zh.md](./doctor.zh.md) / [doctor.en.md](./doctor.en.md) | `cgroup2`, systemd user delegation, controllers, PSI & Swap checks, remediation output | Implemented (Phase 1) |
 | `RUN` | Launcher & Guardrails | [launcher.zh.md](./launcher.zh.md) / [launcher.en.md](./launcher.en.md) | `systemd-run` argument builder, version compatibility, TTY `termios` guard, metadata lifecycle | Implemented (Phase 1) |
-| `COL` | Collector & Health Status | [collector.zh.md](./collector.zh.md) / [collector.en.md](./collector.en.md) | Memory breakdown (`anon`/`file`), PSI, process tree & orphan detection, port mapping, Git status, metadata GC | Implemented (Phase 1 core) |
-| `CTL` | Tiered Controller | [controller.zh.md](./controller.zh.md) / [controller.en.md](./controller.en.md) | Single-PID kill, children-only sweep (`--children-only`), full scope teardown | Implemented (Phase 1 core) |
-| `CLI` | CLI & JSON Contract | [cli.zh.md](./cli.zh.md) / [cli.en.md](./cli.en.md) | CLI flag parsing, exit codes, `status --json` Schema v2 serialization contract | Implemented (Phase 1) |
-| `TUI` | Interactive TUI | `tui.zh.md` / `tui.en.md` | `top` view state machine, dual-color memory bar rendering, keybindings & confirmation flows | Planned (Phase 2) |
+| `COL` | Collector & Health Status | [collector.zh.md](./collector.zh.md) / [collector.en.md](./collector.en.md) | Memory breakdown (`anon`/`file`), PSI, process tree & orphan detection, port mapping, Git status, metadata GC | Implemented (Phase 2) |
+| `CTL` | Tiered Controller | [controller.zh.md](./controller.zh.md) / [controller.en.md](./controller.en.md) | Single-PID kill, children-only sweep (`--children-only`), full scope teardown | Implemented (Phase 2) |
+| `CLI` | CLI & JSON Contract | [cli.zh.md](./cli.zh.md) / [cli.en.md](./cli.en.md) | CLI flag parsing, exit codes, `status --json` Schema v2 serialization contract | Implemented (Phase 2) |
+| `TUI` | Interactive TUI | [tui.zh.md](./tui.zh.md) / [tui.en.md](./tui.en.md) | `top` view state machine, dual-color memory bar rendering, keybindings & confirmation flows | Implemented (Phase 2) |
 
 > When introducing a new module, register a unique `<MOD>` code in the table above before creating its `.zh.md` and `.en.md` files.
 

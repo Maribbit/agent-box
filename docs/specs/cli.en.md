@@ -10,12 +10,13 @@ The `CLI` module defines `agent-box` command-line subcommands and flag parsing, 
 
 ## 2. Normative Rules & Behavior
 
-### 2.1 Phase 1 Subcommands
+### 2.1 Subcommands
 
 * `agent-box doctor [--json]`
 * `agent-box run [--name <id>] [--mem <size>] [--swap <size>] [--high <size>] [--tasks <n>] [--cpu <quota>] [--oom-policy <continue|kill>] -- <cmd...>`
 * `agent-box status [--json]`
 * `agent-box kill <name> [--children-only] [--force]`
+* `agent-box top [--interval-ms <ms>]`
 
 ### 2.2 `status --json` Schema v2 Contract
 
@@ -24,8 +25,8 @@ The `CLI` module defines `agent-box` command-line subcommands and flag parsing, 
    * `id`, `unit`, `cwd`, `cmd`, `root_pid`, `root_alive`, `created_at`, `status` (`"normal"` | `"warning"` | `"critical"`)
    * `memory`: `current_bytes`, `anon_bytes`, `file_bytes`, `high_bytes`, `max_bytes`, `swap_current_bytes`, `swap_max_bytes`, `psi_some_avg10`, `psi_full_avg10`, `oom_kills`
    * `tasks`: `current`, `max`
-   * `ports` (array, `[]` in Phase 1)
-   * `workspace_dirty_files` (`null` in Phase 1)
+   * `ports`: array items with `port`, `proto`, `addr`, `pid`
+   * `workspace_dirty_files`: Git workspace dirty file count or `null`
    * `processes`: array items with `pid`, `ppid`, `cmd`, `rss_bytes`, `is_orphan`
 
 ### 2.3 Exit Code Conventions
@@ -46,3 +47,4 @@ The `CLI` module defines `agent-box` command-line subcommands and flag parsing, 
 | `T-CLI-001` | Subcommand flag parsing & trailing arg passthrough | Parse `doctor`, `run --mem 2G -- claude --flag -v`, `status --json`, `kill api --children-only --force` | Flags parse accurately and wrapped `--flag -v` pass through untouched | `t_cli_001_` |
 | `T-CLI-002` | `status --json` Schema v2 serialization contract | Serialize populated snapshot with memory/PSI/orphan data | JSON contains `schema_version: 2` and all canonical fields (`ports: []`, `workspace_dirty_files: null`) | `t_cli_002_` |
 | `T-CLI-003` | Empty session list JSON & table rendering | Snapshot with `sessions: []` | JSON parses with empty `sessions` array; human output renders clear empty-state notice | `t_cli_003_` |
+| `T-CLI-004` | `top` flag parsing & `status` table ports/Git columns | Parse `top` and `top --interval-ms 1000`; render snapshot with ports & dirty count | Interval parses accurately; rendered table displays listening ports and dirty count | `t_cli_004_` |
