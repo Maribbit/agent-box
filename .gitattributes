@@ -1,0 +1,17 @@
+# Enforce LF line endings across Windows & WSL
+* text=auto eol=lf
+
+# Explicitly mark common source & config files
+*.rs text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.sh text eol=lf
+
+# Windows scripts if any
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
