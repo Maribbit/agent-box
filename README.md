@@ -5,13 +5,24 @@ Session-level resource guardrail and task manager for Coding Agents on Linux / W
 
 ---
 
-## 快速开始 / Quick Start
+## 安装 / Installation
 
-在 Linux / WSL2 中构建并运行：
+在 Linux / WSL2 中任选一种方式安装：
 
 ```bash
-cargo build --release
+# 方式 1：从 GitHub Releases 下载静态单二进制（零动态库依赖，支持 x86_64 / aarch64）
+curl -fsSL https://github.com/Maribbit/agent-box/releases/latest/download/install.sh | sh
 
+# 方式 2：通过 cargo-binstall 直接拉取预编译包
+cargo binstall agent-box
+
+# 方式 3：从源码构建
+cargo install --path .
+```
+
+## 快速开始 / Quick Start
+
+```bash
 # 1. 自检 cgroups v2、systemd 用户委托与 PSI 环境
 agent-box doctor
 

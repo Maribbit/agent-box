@@ -34,3 +34,6 @@ jobs:
 
       - name: Verify docs & 1-to-1 spec-test parity
         run: bash scripts/verify-docs.sh
+
+      - name: Verify shell script syntax
+        run: sh -n scripts/install.sh

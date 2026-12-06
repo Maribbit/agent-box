@@ -131,3 +131,18 @@ All engineering work follows the strict loop: **Update Docs → Implement Code &
 4. **Step 4 — Atomic Commit of Docs + Code**
    * **Never commit bare behavior changes with "docs later", and never change code behavior without updating its spec.**
    * Each logical change must bundle `bilingual spec updates + implementation + mapped tests (+ README updates if applicable)` in the same commit (or atomic PR), ensuring every commit on `main` keeps documentation, code, and tests mutually consistent.
+
+---
+
+## 6. Release Workflow
+
+Releases are automated via [.github/workflows/release.yml](../.github/workflows/release.yml):
+
+1. Bump `version = "X.Y.Z"` in `Cargo.toml` (keeping `Cargo.lock` updated) and commit to `main`.
+2. Tag and push the matching semver tag:
+   ```bash
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+3. The workflow verifies tag-to-manifest version parity, runs all tests and `./scripts/verify-docs.sh`, builds 100% static `musl` binaries for `x86_64` and `aarch64`, generates `SHA256SUMS`, and publishes the GitHub Release (including `install.sh`); if `CARGO_REGISTRY_TOKEN` is configured, it also publishes to `crates.io`.
+4. You can also trigger `workflow_dispatch` manually in GitHub Actions to dry-run full musl builds without creating a release.

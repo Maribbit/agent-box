@@ -1,0 +1,169 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version & validate tag
+        id: meta
+        run: |
+          CRATE_VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ -z "$CRATE_VERSION" ]; then
+            echo "Failed to read crate version from Cargo.toml" >&2
+            exit 1
+          fi
+          echo "version=${CRATE_VERSION}" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            if [ "$TAG" != "v${CRATE_VERSION}" ]; then
+              echo "Tag ${TAG} does not match Cargo.toml version v${CRATE_VERSION}" >&2
+              exit 1
+            fi
+            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=v${CRATE_VERSION}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt -- --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit & spec tests
+        run: cargo test --locked
+
+      - name: Verify docs & 1-to-1 spec-test parity
+        run: bash scripts/verify-docs.sh
+
+      - name: Verify install script syntax
+        run: sh -n scripts/install.sh
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            linker_env: CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER
+          - target: aarch64-unknown-linux-musl
+            linker_env: CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain & musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build static musl release binary
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          export ${{ matrix.linker_env }}=rust-lld
+          cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Verify 100% static ELF binary
+        run: |
+          BIN="target/${{ matrix.target }}/release/agent-box"
+          ls -lh "$BIN"
+          if readelf -l "$BIN" | grep -q INTERP; then
+            echo "ERROR: Expected static binary but found PT_INTERP!" >&2
+            exit 1
+          fi
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
+            "$BIN" --version
+          fi
+
+      - name: Package release archive
+        run: |
+          mkdir -p dist
+          ARCHIVE="agent-box-${{ needs.verify.outputs.tag }}-${{ matrix.target }}.tar.gz"
+          tar -czf "dist/${ARCHIVE}" -C "target/${{ matrix.target }}/release" agent-box
+          ls -lh "dist/${ARCHIVE}"
+
+      - name: Upload target artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all built archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and include installer
+        run: |
+          cp scripts/install.sh dist/install.sh
+          (cd dist && sha256sum agent-box-*.tar.gz > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          gh release create "$TAG" \
+            dist/agent-box-*.tar.gz \
+            dist/SHA256SUMS \
+            dist/install.sh \
+            --title "agent-box ${TAG}" \
+            --generate-notes
+
+      - name: Publish to crates.io (optional)
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [ -n "${CARGO_REGISTRY_TOKEN:-}" ]; then
+            rustup update stable --no-self-update
+            rustup default stable
+            cargo publish --locked
+          else
+            echo "Skipping crates.io publish (CARGO_REGISTRY_TOKEN secret not configured)."
+          fi

@@ -131,3 +131,18 @@ fn t_col_003_marks_reparented_process_as_orphan() {
 4. **Step 4 — 文档与代码原子提交**
    * **禁止“先提交裸代码、以后再补文档”或“只改代码不改对应 Spec”**。
    * 同一个逻辑变更的 `Spec 文档（中/英） + 实现代码 + 对应测试（+ 必要的 README 更新）` 应当在同一次提交（或同一个原子 PR）中一并合入，保证仓库在任意一个 Git commit 上都处于“文档、代码、测试三者自洽”的状态。
+
+---
+
+## 六、版本发布流程（Release Workflow）
+
+仓库通过 [.github/workflows/release.yml](../.github/workflows/release.yml) 自动化完成静态二进制构建与发布：
+
+1. 更新 `Cargo.toml` 中的 `version = "X.Y.Z"`（并确保 `Cargo.lock` 同步更新）后提交到 `main`。
+2. 创建并推送对应语义化版本标签：
+   ```bash
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+3. 流水线会自动校验标签与 `Cargo.toml` 版本一致、运行全部测试与 `./scripts/verify-docs.sh`、编译 `x86_64` 与 `aarch64` 纯静态 `musl` 二进制、生成 `SHA256SUMS` 并创建 GitHub Release（附带 `install.sh`）；若仓库配置了 `CARGO_REGISTRY_TOKEN` Secret，将自动同步发布至 `crates.io`。
+4. 也可在 GitHub Actions 页面手动触发 `workflow_dispatch` 进行不发布 Tag 的预构建验证。
