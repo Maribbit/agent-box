@@ -34,7 +34,9 @@ This module consumes snapshots from `COL` and invokes `CTL` actions; it never pa
 * `K` (Full Session Teardown with Confirmation):
   * Enters `ConfirmFullKill` state displaying `Press y/Enter to stop <id>, any other key to cancel`.
   * Executes full teardown only on `y` / `Y` / `Enter`; cancels cleanly on `Esc` / `n` or any other key.
-* `r` (Manual Git Refresh): Triggers an immediate asynchronous Git workspace dirty refresh.
+* `r` (Manual Git Refresh):
+  * When zero sessions are active (`sessions` is empty), display `No active sessions to refresh` and return `AppAction::None` without dispatching a background job.
+  * Otherwise set the refreshing notice and trigger an asynchronous Git refresh; once the worker returns, automatically transition the notice from "Refreshing..." to completion so it never gets stuck.
 * `q` / `Ctrl+C`: Sets `should_quit = true`, allowing the RAII terminal guard to leave alternate screen and restore raw mode cleanly.
 
 ### 2.4 Dual-Segment Memory Bar Math
@@ -59,3 +61,4 @@ Given `anon_bytes`, `file_bytes`, `max_bytes`, and total bar width `width`:
 | `T-TUI-003` | `k` key `SIGTERM` then `SIGKILL` escalation | Press `k` twice on same PID, then move selection and press `k` | First yields `KillPid { force: false }`, second yields `KillPid { force: true }`, moving selection resets escalation | `t_tui_003_` |
 | `T-TUI-004` | `c` children sweep & `K` confirmation/cancellation flow | Send `c`, `K -> Esc`, and `K -> y` | `c` yields `SweepChildren`; `K -> Esc` cancels with no action; `K -> y` yields `FullTeardown` | `t_tui_004_` |
 | `T-TUI-005` | `r`/`q` keys & `TestBackend` multi-state rendering | Send `r`, `q`, and render empty, normal/warning/critical snapshots via `ratatui::TestBackend` | `r` yields `RefreshGit`, `q` sets `should_quit`; buffer renders without panic showing session IDs, ports, and status | `t_tui_005_` |
+| `T-TUI-006` | `r` key empty-session fallback & completion notice reset | Press `r` with 0 sessions; press `r` with active session then invoke `on_git_refreshed` | Empty session returns `AppAction::None` with clear notice; active session transitions out of "Refreshing..." upon callback | `t_tui_006_` |

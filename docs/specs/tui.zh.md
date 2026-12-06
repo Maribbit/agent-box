@@ -34,7 +34,9 @@
 * `K`（整组连根清场，带二次确认）：
   * 按下 `K` 进入确认态（`ConfirmFullKill`），状态栏高亮提示 `Press y/Enter to stop <id>, any other key to cancel`。
   * 仅在收到 `y` / `Y` / `Enter` 时执行整组清场；收到 `Esc` / `n` 或其他任意键则取消并退出确认态。
-* `r`（手动刷新 Git）：立即触发后台异步工作区 Git 状态刷新。
+* `r`（手动刷新 Git）：
+  * 若当前无活跃会话（`sessions` 为空），提示 `No active sessions to refresh` 且不触发后台刷新；
+  * 否则设置刷新中提示并触发后台异步工作区 Git 刷新；后台结果返回后自动将状态栏从“刷新中”更新为完成提示（不滞留）。
 * `q` / `Ctrl+C`：设置退出标记，经由 RAII 终端守卫恢复常规屏幕与原始终端模式后干净退出。
 
 ### 2.4 双色内存条分段比例计算
@@ -59,3 +61,4 @@
 | `T-TUI-003` | `k` 键首次 `SIGTERM` 与二次升级 `SIGKILL` | 选中某子进程后连续两次输入 `k`（及切换选中后输入 `k`） | 首次产出 `KillPid { force: false }`，第二次同 PID 产出 `KillPid { force: true }`，切换目标后重置 | `t_tui_003_` |
 | `T-TUI-004` | `c` 键清子进程与 `K` 键二次确认/取消流 | 分别输入 `c`、`K -> Esc`、`K -> y` | `c` 产出 `SweepChildren`；`K -> Esc` 取消且无控制动作；`K -> y` 产出 `FullTeardown` | `t_tui_004_` |
 | `T-TUI-005` | `r`/`q` 按键响应与 `TestBackend` 全状态渲染 | 输入 `r`、`q`，并用 `ratatui::TestBackend` 渲染空态、正常/预警/严重态快照 | `r` 产出 `RefreshGit`、`q` 置位 `should_quit`；缓冲区无 panic 且包含会话名、端口与状态文本 | `t_tui_005_` |
+| `T-TUI-006` | `r` 键空会话兜底与刷新完成状态回落 | 空会话时按 `r`；有会话按 `r` 后触发 `on_git_refreshed` 回调 | 空会话返回 `AppAction::None` 并提示无活跃会话；有会话回调后清除“刷新中”提示并更新为已完成 | `t_tui_006_` |

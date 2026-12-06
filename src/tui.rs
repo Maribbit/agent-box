@@ -202,6 +202,7 @@ pub struct TuiApp {
     pub selected_process: usize,
     pub mode: UiMode,
     pub pending_sigkill: Option<(String, u32)>,
+    pub git_refreshing: bool,
     pub notice: String,
     pub should_quit: bool,
 }
@@ -215,6 +216,7 @@ impl TuiApp {
             selected_process: 0,
             mode: UiMode::Normal,
             pending_sigkill: None,
+            git_refreshing: false,
             notice: "Ready".to_string(),
             should_quit: false,
         }
@@ -259,6 +261,13 @@ impl TuiApp {
 
     pub fn set_notice(&mut self, msg: impl Into<String>) {
         self.notice = msg.into();
+    }
+
+    pub fn on_git_refreshed(&mut self, repo_count: usize) {
+        if self.git_refreshing {
+            self.git_refreshing = false;
+            self.notice = format!("Workspace Git status refreshed ({repo_count} repo(s))");
+        }
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> AppAction {
@@ -386,6 +395,12 @@ impl TuiApp {
                 AppAction::None
             }
             KeyCode::Char('r') => {
+                if self.snapshot.sessions.is_empty() {
+                    self.git_refreshing = false;
+                    self.notice = "No active sessions to refresh".to_string();
+                    return AppAction::None;
+                }
+                self.git_refreshing = true;
                 self.notice = "Refreshing workspace Git status...".to_string();
                 AppAction::RefreshGit
             }
@@ -545,7 +560,7 @@ pub fn render_ui(frame: &mut Frame<'_>, app: &TuiApp) {
         Row::new([
             "SESSION",
             "STATUS",
-            "MEMORY (ANON▒FILE)",
+            "MEMORY (ANON / MAX)",
             "PSI s/f",
             "PROCS",
             "PORTS",
@@ -557,7 +572,7 @@ pub fn render_ui(frame: &mut Frame<'_>, app: &TuiApp) {
         Block::default()
             .borders(Borders::ALL)
             .border_style(sessions_border_style)
-            .title(" Sessions [Tab] "),
+            .title(" Sessions [Tab]  (█ anon  ▒ cache) "),
     )
     .row_highlight_style(
         Style::default()
@@ -733,7 +748,10 @@ pub fn run_tui(paths: &CollectorPaths, interval_ms: u64) -> io::Result<()> {
     loop {
         // Drain completed async Git results
         while let Ok(updated_git) = git_res_rx.try_recv() {
+            let repo_count = updated_git.values().filter(|v| v.is_some()).count();
             cached_git = updated_git;
+            app.on_git_refreshed(repo_count);
+            last_tick = Instant::now() - tick_rate;
         }
 
         if last_tick.elapsed() >= tick_rate {
@@ -774,8 +792,11 @@ pub fn run_tui(paths: &CollectorPaths, interval_ms: u64) -> io::Result<()> {
                     }
                 }
                 if last_git_trigger.elapsed() >= GIT_REFRESH_INTERVAL {
-                    let cwds: Vec<String> = snap.sessions.iter().map(|s| s.cwd.clone()).collect();
-                    let _ = git_req_tx.send(cwds);
+                    if !snap.sessions.is_empty() {
+                        let cwds: Vec<String> =
+                            snap.sessions.iter().map(|s| s.cwd.clone()).collect();
+                        let _ = git_req_tx.send(cwds);
+                    }
                     last_git_trigger = Instant::now();
                 }
                 app.update_snapshot(snap);
@@ -1101,5 +1122,37 @@ mod tests {
 
         assert_eq!(app.handle_key(key(KeyCode::Char('q'))), AppAction::None);
         assert!(app.should_quit);
+    }
+
+    /// Spec: T-TUI-006
+    #[test]
+    fn t_tui_006_git_refresh_empty_fallback_and_completion_notice() {
+        let mut empty_app = TuiApp::new(StatusSnapshot {
+            schema_version: 2,
+            timestamp: String::new(),
+            sessions: Vec::new(),
+        });
+        assert_eq!(
+            empty_app.handle_key(key(KeyCode::Char('r'))),
+            AppAction::None
+        );
+        assert!(!empty_app.git_refreshing);
+        assert!(empty_app.notice.contains("No active sessions"));
+
+        let mut active_app = TuiApp::new(StatusSnapshot {
+            schema_version: 2,
+            timestamp: String::new(),
+            sessions: vec![sample_session("alpha", SessionStatus::Normal)],
+        });
+        assert_eq!(
+            active_app.handle_key(key(KeyCode::Char('r'))),
+            AppAction::RefreshGit
+        );
+        assert!(active_app.git_refreshing);
+        assert!(active_app.notice.contains("Refreshing"));
+
+        active_app.on_git_refreshed(1);
+        assert!(!active_app.git_refreshing);
+        assert!(active_app.notice.contains("refreshed (1 repo(s))"));
     }
 }
