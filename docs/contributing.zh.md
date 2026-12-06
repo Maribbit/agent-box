@@ -90,7 +90,28 @@ fn t_col_003_marks_reparented_process_as_orphan() {
 
 ---
 
-## 四、标准开发与提交流程（Doc-First Workflow）
+## 四、开发与测试环境标准
+
+本项目以 **原生 Linux（`x86_64` / `aarch64`）与 Windows + WSL2** 同等作为一等开发环境。
+
+### 1. 环境与测试运行矩阵
+
+| 环境类型 | 单元测试 (`cargo test`) | 真机 E2E (`systemd-run` / `cgroup2`) | 说明 |
+| :--- | :---: | :---: | :--- |
+| **原生 Linux**（Debian / Ubuntu / Fedora / Arch 等） | 支持 | 支持 | 需 `systemd` + 统一 `cgroup2` + 用户委托（`agent-box doctor` 无 `Fail`） |
+| **Windows + WSL2**（任意现代 Linux 发行版） | 支持 | 支持 | 需开启 `systemd=true` 且挂载 `cgroup2` |
+| **无 systemd 容器 / GitHub Actions `ubuntu-latest`** | 支持 | 不适用 | 全部 `T-<MOD>-*` 单元测试通过 `tempfile` 与依赖注入隔离，无宿主机内核副作用 |
+| **原生 Windows（PowerShell 直接跑 `cargo.exe`）** | 不支持 | 不支持 | 代码依赖 `std::os::unix` 与 POSIX `libc`；在 Windows 宿主机开发须统一通过 WSL2 内 Linux 工具链编译测试 |
+
+### 2. 基础工具链与 WSL2 协作约定
+
+1. **必需工具链**：Linux 原生 Rust `stable`（含 `rustfmt`、`clippy`）、C 链接器（`build-essential` / `gcc`）与 `git`。
+2. **WSL2 跨文件系统编译加速**：若仓库源码放在 Windows 分区（`/mnt/c/...`），建议在 WSL 内 `~/.cargo/config.toml` 将 `build.target-dir` 指向 Linux 原生 `ext4` 目录（例如 `/home/<user>/.cache/cargo-target`），避免 9P 桥接拖慢增量编译。
+3. **跨平台行尾约定**：仓库通过 [.gitattributes](../.gitattributes) 强制所有源码与文档使用 `LF` 行尾。
+
+---
+
+## 五、标准开发与提交流程（Doc-First Workflow）
 
 所有开发工作严格遵循 **“先定文档 → 再写代码与测试 → 同步提交”** 的闭环：
 
@@ -102,11 +123,11 @@ fn t_col_003_marks_reparented_process_as_orphan() {
    * 编写或更新与 `T-<MOD>-<NNN>` 一一对应的测试函数 `fn t_<mod>_<nnn>_*`。
    * 若本次变更交付了用户可见的新命令、新参数或使用方式，同步更新根目录 `README.md`。
 3. **Step 3 — 本地验证**
-   * 在 WSL Linux 环境下通过：
+   * 在原生 Linux 或 WSL2 环境下全部通过：
      * `cargo fmt -- --check`
      * `cargo clippy --all-targets -- -D warnings`
      * `cargo test`
-   * 核对双语 Spec 的测试编号集合及测试函数映射完全一致。
+     * `./scripts/verify-docs.sh`（自动校验双语章节数、相对链接与 `T-<MOD>-<NNN>` ↔ Rust 测试函数 1-to-1 映射）
 4. **Step 4 — 文档与代码原子提交**
    * **禁止“先提交裸代码、以后再补文档”或“只改代码不改对应 Spec”**。
    * 同一个逻辑变更的 `Spec 文档（中/英） + 实现代码 + 对应测试（+ 必要的 README 更新）` 应当在同一次提交（或同一个原子 PR）中一并合入，保证仓库在任意一个 Git commit 上都处于“文档、代码、测试三者自洽”的状态。

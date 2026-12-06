@@ -1,7 +1,32 @@
 # agent-box
 
-> **状态 / Status**：文档基线就绪（Pre-MVP）。使用说明随工程实现同步演进。  
-> Documentation baseline established (Pre-MVP). User documentation evolves in lockstep with implementation.
+面向 Linux / WSL2 的 Coding Agent 会话级资源护栏与任务管理器（当前状态：**Phase 1 CLI MVP 已实现**）。  
+Session-level resource guardrail and task manager for Coding Agents on Linux / WSL2 (Status: **Phase 1 CLI MVP implemented**).
+
+---
+
+## 快速开始 / Quick Start (Phase 1)
+
+在 Linux / WSL2 中构建并运行：
+
+```bash
+cargo build --release
+# 1. 自检 cgroups v2、systemd 用户委托与 PSI 环境
+agent-box doctor
+
+# 2. 带内存/Swap/PID 护栏运行任意 Agent 或命令（默认 MemoryMax=4G, MemorySwapMax=0, OOMPolicy=continue）
+agent-box run --mem 4G --swap 0 -- claude
+
+# 3. 查看活跃会话与内存细分（table / Schema v2 JSON）
+agent-box status
+agent-box status --json
+
+# 4. 仅清理子进程与孤儿进程（保留主 Agent 会话），或整组连根清场
+agent-box kill <session-id> --children-only
+agent-box kill <session-id>
+```
+
+可选配置文件路径 / Optional config path：`~/.config/agent-box/config.toml`（可配置 `[defaults]` 下的 `memory_max`、`memory_swap_max`、`memory_high`、`oom_policy`、`tasks_max`、`cpu_quota`、`warn_ratio`）。
 
 ---
 

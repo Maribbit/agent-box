@@ -90,7 +90,28 @@ Engineering benefits of this convention:
 
 ---
 
-## 4. Standard Development & Commit Workflow (Doc-First)
+## 4. Development & Test Environment Standards
+
+**Native Linux (`x86_64` / `aarch64`) and Windows + WSL2** are equally supported as first-class development environments.
+
+### 1. Environment & Test Matrix
+
+| Environment | Unit Tests (`cargo test`) | Live E2E (`systemd-run` / `cgroup2`) | Notes |
+| :--- | :---: | :---: | :--- |
+| **Native Linux** (Debian / Ubuntu / Fedora / Arch, etc.) | Supported | Supported | Requires `systemd` + unified `cgroup2` + user delegation (`agent-box doctor` has no `Fail`) |
+| **Windows + WSL2** (modern Linux distros) | Supported | Supported | Requires `systemd=true` and unified `cgroup2` |
+| **Non-systemd containers / GitHub Actions `ubuntu-latest`** | Supported | N/A | All `T-<MOD>-*` unit tests run hermetically via `tempfile` and injected stubs without host kernel side effects |
+| **Native Windows (`cargo.exe` in PowerShell)** | Unsupported | Unsupported | Code depends on `std::os::unix` and POSIX `libc`; on Windows hosts, always build and test through the WSL2 Linux toolchain |
+
+### 2. Required Toolchain & WSL2 Conventions
+
+1. **Toolchain**: Native Linux Rust `stable` (with `rustfmt` and `clippy`), C linker (`build-essential` / `gcc`), and `git`.
+2. **WSL2 Cross-Filesystem Build Speed**: When source files live on a Windows NTFS drive (`/mnt/c/...`), configure `build.target-dir` inside WSL `~/.cargo/config.toml` to point at Linux `ext4` (e.g., `/home/<user>/.cache/cargo-target`) to avoid 9P filesystem overhead.
+3. **Line Endings**: Repository line endings are enforced as `LF` via [.gitattributes](../.gitattributes).
+
+---
+
+## 5. Standard Development & Commit Workflow (Doc-First)
 
 All engineering work follows the strict loop: **Update Docs → Implement Code & Tests → Commit Atomically**:
 
@@ -102,11 +123,11 @@ All engineering work follows the strict loop: **Update Docs → Implement Code &
    * Write or update the matching `fn t_<mod>_<nnn>_*` test functions.
    * If user-facing commands, flags, or usage change, update the root `README.md` in lockstep.
 3. **Step 3 — Local Verification**
-   * Run and pass inside WSL Linux:
+   * Run and pass on Native Linux or WSL2:
      * `cargo fmt -- --check`
      * `cargo clippy --all-targets -- -D warnings`
      * `cargo test`
-   * Verify that `.zh.md` test IDs, `.en.md` test IDs, and `fn t_<mod>_<nnn>_*` functions match 1-to-1.
+     * `./scripts/verify-docs.sh` (verifies bilingual heading parity, relative links, and 1-to-1 `T-<MOD>-<NNN>` ↔ Rust test mapping)
 4. **Step 4 — Atomic Commit of Docs + Code**
    * **Never commit bare behavior changes with "docs later", and never change code behavior without updating its spec.**
    * Each logical change must bundle `bilingual spec updates + implementation + mapped tests (+ README updates if applicable)` in the same commit (or atomic PR), ensuring every commit on `main` keeps documentation, code, and tests mutually consistent.

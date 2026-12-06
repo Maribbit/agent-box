@@ -249,6 +249,21 @@ warn_ratio = 0.75          # anon / memory_max 预警比例
    * **多工作树感知**：支持识别 `git worktree` 并在总览中展示分支名。
    * **宿主集成**：基于稳定的 `schema_version: 2` JSON 契约，按需接入编辑器侧边栏或外部终端面板。
 
+### 4.3 构建与发布策略
+
+依赖栈全程保持纯 Rust 与基础 `libc`（无重型 C 动态库依赖），面向 Linux / WSL2 用户以**零依赖静态单二进制**为核心交付形态：
+
+1. **主分发渠道（GitHub Releases 静态二进制）**：
+   * 目标产物：`x86_64-unknown-linux-musl` 与 `aarch64-unknown-linux-musl`（静态链接 musl，彻底规避不同发行版之间的 glibc 版本不兼容问题），附带 `SHA256SUMS` 与一行 shell 安装脚本（安装至 `~/.local/bin/agent-box`）。
+2. **Rust 生态渠道（`crates.io` + `cargo-binstall`）**：
+   * 支持 `cargo install agent-box` 源码安装，并配置 `[package.metadata.binstall]` 元数据，支持 `cargo binstall agent-box` 直接拉取预编译静态二进制。
+3. **自动化 CI / Release（GitHub Actions）**：
+   * PR / Push 门禁：在 `ubuntu-latest` 自动执行 `cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` 与 `./scripts/verify-docs.sh`（双语 Spec 与测试编号 1-to-1 校验）。
+   * Tag 发布：推送语义化版本标签（如 `v0.1.0`）自动交叉编译双架构 musl 静态包并发布 GitHub Release。
+4. **后续扩展与明确非目标**：
+   * 后期按需补充 Homebrew Tap（Linuxbrew）、`.deb` 或 AUR 包；
+   * **不作为发布目标**：Docker 镜像（与免容器轻量管控宿主机进程的定位冲突）、原生 Windows `.exe`（程序运行在 WSL2 Linux 内核层）。
+
 ---
 
 ## 附录 A：WSL2 + Debian 13 实测验证基线

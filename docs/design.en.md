@@ -249,6 +249,21 @@ warn_ratio = 0.75          # anon / memory_max warning threshold
    * **Worktree Awareness**: Detect `git worktree` checkouts and display branch names in overview panes.
    * **Host Integrations**: Thin editor sidebar or terminal plugins consuming the `schema_version: 2` JSON contract.
 
+### 4.3 Build & Distribution Strategy
+
+Because the dependency graph stays pure Rust plus base `libc` (zero heavy native C dynamic libraries), the primary deliverable for Linux and WSL2 users is a **zero-dependency static single binary**:
+
+1. **Primary Channel (GitHub Releases Static Binaries)**:
+   * Targets: `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (statically linked with musl to eliminate glibc version mismatches across distros), accompanied by `SHA256SUMS` and a one-line shell installer (`~/.local/bin/agent-box`).
+2. **Rust Ecosystem (`crates.io` + `cargo-binstall`)**:
+   * Published to `crates.io` for `cargo install agent-box`, with `[package.metadata.binstall]` metadata so `cargo binstall agent-box` fetches prebuilt static binaries directly.
+3. **Automated CI & Releases (GitHub Actions)**:
+   * PR / Push Gate: `ubuntu-latest` runs `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `./scripts/verify-docs.sh` (bilingual spec & 1-to-1 test ID audit).
+   * Tag Release: Pushing a semver tag (e.g., `v0.1.0`) cross-compiles both musl targets and publishes the GitHub Release automatically.
+4. **Deferred Channels & Explicit Non-Goals**:
+   * Optional later additions: Homebrew Tap (Linuxbrew), `.deb`, or AUR packages once Phase 2 stabilizes.
+   * **Non-goals**: Docker images (conflicts with lightweight host-process supervision) and native Windows `.exe` binaries (`agent-box` executes inside the WSL2 Linux kernel space).
+
 ---
 
 ## Appendix A: WSL2 + Debian 13 Empirical Baseline
