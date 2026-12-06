@@ -1,6 +1,7 @@
 # agent-box
 
 [![CI](https://github.com/Maribbit/agent-box/actions/workflows/ci.yml/badge.svg)](https://github.com/Maribbit/agent-box/actions/workflows/ci.yml)
+[![Crates.io](https://img.shields.io/crates/v/agent-box.svg)](https://crates.io/crates/agent-box)
 [![Release](https://img.shields.io/github/v/release/Maribbit/agent-box)](https://github.com/Maribbit/agent-box/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Platform: Linux / WSL2](https://img.shields.io/badge/platform-Linux%20%7C%20WSL2-informational)](#prerequisites)
@@ -33,10 +34,14 @@ Running multiple Coding Agents (`claude`, `codex`, `opencode`, `gemini`, or cust
 curl -fsSL https://github.com/Maribbit/agent-box/releases/latest/download/install.sh | sh
 ```
 
-**Or build from source (inside Linux / WSL2 with Rust installed):**
+**Or via Cargo / `cargo-binstall` (inside Linux / WSL2 with Rust installed):**
 
 ```bash
-cargo install --git https://github.com/Maribbit/agent-box
+# Fast prebuilt binary via cargo-binstall
+cargo binstall agent-box
+
+# Or compile from crates.io
+cargo install agent-box
 ```
 
 ### 2. Check your host environment
