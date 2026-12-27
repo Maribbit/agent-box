@@ -12,6 +12,7 @@ perl -e '
   use File::Find;
 
   my @files = ("README.md");
+  push @files, "CHANGELOG.md" if -f "CHANGELOG.md";
   find(sub {
     push @files, $File::Find::name if -f $_ && /\.md$/;
   }, "docs");

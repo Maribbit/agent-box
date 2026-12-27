@@ -194,6 +194,7 @@ All engineering docs and module specifications are maintained bilingually (Engli
 | **System Architecture & Design** / 系统架构与总体设计 | [docs/design.en.md](./docs/design.en.md) | [docs/design.zh.md](./docs/design.zh.md) |
 | **Module Specs & Test Registry** / 模块规格与测试索引 | [docs/specs/README.en.md](./docs/specs/README.en.md) | [docs/specs/README.zh.md](./docs/specs/README.zh.md) |
 | **Contributing & Dev Standards** / 贡献指南与工程规范 | [docs/contributing.en.md](./docs/contributing.en.md) | [docs/contributing.zh.md](./docs/contributing.zh.md) |
+| **Release Notes / Changelog** / 版本发布说明 | [CHANGELOG.md](./CHANGELOG.md) | [CHANGELOG.md](./CHANGELOG.md) |
 
 ---
 

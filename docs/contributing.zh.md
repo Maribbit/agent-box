@@ -15,6 +15,7 @@
 ```text
 agent-box/
 ├── README.md                    # 唯一入口：文档总导航与随工程同步演进的用户入口
+├── CHANGELOG.md                 # 版本发布说明（Keep a Changelog 格式，Release 流水线强校验并自动提取）
 └── docs/
     ├── contributing.zh.md       # 贡献指南与工程规范（中文）
     ├── contributing.en.md       # 贡献指南与工程规范（英文）
@@ -31,6 +32,7 @@ agent-box/
 | 文档类型 | 路径 | 核心职责 | 维护规则 |
 | :--- | :--- | :--- | :--- |
 | **唯一入口** | `README.md` | 仓库总导航、已落地能力的使用入口 | 仅记录**当前已实现**的能力，严禁提前堆砌未落地的功能宣传 |
+| **变更日志** | `CHANGELOG.md` | 记录各版本变更与破坏性更新（Keep a Changelog） | 遵循开源社区惯例置于根目录；发版前必须补齐对应 `## [X.Y.Z]` 章节 |
 | **总体设计** | `docs/design.{zh,en}.md` | 顶层架构、分层边界、关键技术选型与全局设计权衡 | **只保留最新版本**，不保留历史初稿或版本对比副本（历史演进交由 Git 追溯） |
 | **模块规格（Spec）** | `docs/specs/<module>.{zh,en}.md` | 模块的权威行为定义、输入输出契约、边界条件及**唯一测试编号** | 先于或同步于代码修改；双语文件章节结构与测试编号必须 100% 对齐 |
 | **贡献指南** | `docs/contributing.{zh,en}.md` | 文档架构、双语规范、Spec-Test 映射规则与提交流程 | 工程规范调整时同步更新双语版本 |
@@ -138,11 +140,12 @@ fn t_col_003_marks_reparented_process_as_orphan() {
 
 仓库通过 [.github/workflows/release.yml](../.github/workflows/release.yml) 自动化完成静态二进制构建与发布：
 
-1. 更新 `Cargo.toml` 中的 `version = "X.Y.Z"`（并确保 `Cargo.lock` 同步更新）后提交到 `main`。
-2. 创建并推送对应语义化版本标签：
+1. 更新 `Cargo.toml` 中的 `version = "X.Y.Z"`（并确保 `Cargo.lock` 同步更新）。
+2. 在根目录 [CHANGELOG.md](../CHANGELOG.md) 中将 `[Unreleased]` 下的变更归档至 `## [X.Y.Z] - YYYY-MM-DD`，并更新底部对比链接后提交到 `main`。
+3. 创建并推送对应语义化版本标签：
    ```bash
    git tag vX.Y.Z
    git push origin vX.Y.Z
    ```
-3. 流水线会自动校验标签与 `Cargo.toml` 版本一致、运行全部测试与 `./scripts/verify-docs.sh`、编译 `x86_64` 与 `aarch64` 纯静态 `musl` 二进制、生成 `SHA256SUMS` 并创建 GitHub Release（附带 `install.sh`）；若仓库配置了 `CARGO_REGISTRY_TOKEN` Secret，将自动同步发布至 `crates.io`。
-4. 也可在 GitHub Actions 页面手动触发 `workflow_dispatch` 进行不发布 Tag 的预构建验证。
+4. 流水线会自动校验标签与 `Cargo.toml` 版本一致、**强制校验 `CHANGELOG.md` 中存在非空的 `## [X.Y.Z]` 章节**、运行全部测试与 `./scripts/verify-docs.sh`、构建 Linux 双架构静态 `musl` 包与 Windows `MSVC` 包、生成 `SHA256SUMS`，并自动将该版本日志与安装指引写入 GitHub Release 说明（附带 `install.{sh,ps1}` 与 `uninstall.{sh,ps1}`）；若配置了 `CARGO_REGISTRY_TOKEN` Secret，将自动同步发布至 `crates.io`。
+5. 也可在 GitHub Actions 页面手动触发 `workflow_dispatch` 进行不发布 Tag 的预构建验证。

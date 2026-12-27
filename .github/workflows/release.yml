@@ -62,8 +62,10 @@ jobs:
       - name: Verify docs & 1-to-1 spec-test parity
         run: bash scripts/verify-docs.sh
 
-      - name: Verify install/uninstall script syntax
-        run: sh -n scripts/install.sh && sh -n scripts/uninstall.sh
+      - name: Verify install/uninstall/changelog script syntax & release notes
+        run: |
+          sh -n scripts/install.sh && sh -n scripts/uninstall.sh && sh -n scripts/extract-changelog.sh
+          sh scripts/extract-changelog.sh "${{ steps.meta.outputs.version }}" >/dev/null
 
   build-linux:
     needs: verify
@@ -178,9 +180,11 @@ jobs:
           pattern: dist-*
           merge-multiple: true
 
-      - name: Generate SHA256SUMS and include installers
+      - name: Generate SHA256SUMS, release notes, and include installers
         env:
           DIST_DIR: ${{ runner.temp }}/dist
+          VERSION: ${{ needs.verify.outputs.version }}
+          TAG: ${{ needs.verify.outputs.tag }}
         run: |
           cp scripts/install.sh "${DIST_DIR}/install.sh"
           cp scripts/uninstall.sh "${DIST_DIR}/uninstall.sh"
@@ -188,6 +192,20 @@ jobs:
           cp scripts/uninstall.ps1 "${DIST_DIR}/uninstall.ps1"
           (cd "${DIST_DIR}" && sha256sum agent-box-*.tar.gz agent-box-*.zip > SHA256SUMS)
           cat "${DIST_DIR}/SHA256SUMS"
+          {
+            sh scripts/extract-changelog.sh "${VERSION}"
+            printf '\n---\n\n'
+            printf '### Install / Upgrade\n\n'
+            printf '**Linux / WSL2 (`x86_64` & `aarch64`):**\n\n'
+            printf '```bash\ncurl -fsSL https://github.com/Maribbit/agent-box/releases/download/%s/install.sh | sh\n```\n\n' "${TAG}"
+            printf '**Windows (`x86_64`, PowerShell):**\n\n'
+            printf '```powershell\nirm https://github.com/Maribbit/agent-box/releases/download/%s/install.ps1 | iex\n```\n\n' "${TAG}"
+            printf '**Existing standalone install:** `agent-box update` · **Cargo:** `cargo binstall agent-box` or `cargo install agent-box --force`\n'
+            PREV_TAG="$(git tag --sort=-creatordate | grep -v "^${TAG}$" | head -n 1 || true)"
+            if [ -n "${PREV_TAG}" ]; then
+              printf '\n**Full Changelog**: https://github.com/Maribbit/agent-box/compare/%s...%s\n' "${PREV_TAG}" "${TAG}"
+            fi
+          } > "${DIST_DIR}/RELEASE_NOTES.md"
 
       - name: Create or Update GitHub Release
         env:
@@ -205,6 +223,7 @@ jobs:
               "${DIST_DIR}/install.ps1" \
               "${DIST_DIR}/uninstall.ps1" \
               --clobber
+            gh release edit "$TAG" --notes-file "${DIST_DIR}/RELEASE_NOTES.md"
           else
             gh release create "$TAG" \
               "${DIST_DIR}"/agent-box-*.tar.gz \
@@ -215,7 +234,7 @@ jobs:
               "${DIST_DIR}/install.ps1" \
               "${DIST_DIR}/uninstall.ps1" \
               --title "agent-box ${TAG}" \
-              --generate-notes
+              --notes-file "${DIST_DIR}/RELEASE_NOTES.md"
           fi
 
       - name: Publish to crates.io (optional)

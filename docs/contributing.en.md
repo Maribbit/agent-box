@@ -15,6 +15,7 @@ The root [README.md](../README.md) serves as the **sole entry point** of the rep
 ```text
 agent-box/
 ├── README.md                    # Sole entry point: documentation map & live user guide synced with implementation
+├── CHANGELOG.md                 # Release changelog (Keep a Changelog format, gated & published by Release CI)
 └── docs/
     ├── contributing.zh.md       # Contributing Guide & Engineering Standards (Chinese)
     ├── contributing.en.md       # Contributing Guide & Engineering Standards (English)
@@ -31,6 +32,7 @@ agent-box/
 | Layer | Path | Primary Responsibility | Maintenance Rule |
 | :--- | :--- | :--- | :--- |
 | **Sole Entry Point** | `README.md` | Repository navigation map and user guide for **implemented** features | Document only what is currently built; never advertise unimplemented features prematurely |
+| **Changelog** | `CHANGELOG.md` | Release notes & breaking changes (Keep a Changelog) | Kept at root per OSS convention; every release must include a non-empty `## [X.Y.Z]` section |
 | **System Design** | `docs/design.{zh,en}.md` | High-level architecture, layer boundaries, tech stack, and global trade-offs | **Keep only the latest version**; no legacy drafts or diff copies (use Git history for evolution) |
 | **Module Specs** | `docs/specs/<module>.{zh,en}.md` | Authoritative behavioral rules, I/O contracts, edge cases, and **canonical test IDs** | Updated before or alongside code; `.zh.md` and `.en.md` must match 100% in structure and test IDs |
 | **Contributing Guide** | `docs/contributing.{zh,en}.md` | Doc architecture, bilingual rules, Spec-Test mapping, and commit workflow | Keep `.zh.md` and `.en.md` updated together whenever standards evolve |
@@ -138,11 +140,12 @@ All engineering work follows the strict loop: **Update Docs → Implement Code &
 
 Releases are automated via [.github/workflows/release.yml](../.github/workflows/release.yml):
 
-1. Bump `version = "X.Y.Z"` in `Cargo.toml` (keeping `Cargo.lock` updated) and commit to `main`.
-2. Tag and push the matching semver tag:
+1. Bump `version = "X.Y.Z"` in `Cargo.toml` (keeping `Cargo.lock` updated).
+2. Move `[Unreleased]` entries in [CHANGELOG.md](../CHANGELOG.md) into `## [X.Y.Z] - YYYY-MM-DD`, update the footer compare links, and commit to `main`.
+3. Tag and push the matching semver tag:
    ```bash
    git tag vX.Y.Z
    git push origin vX.Y.Z
    ```
-3. The workflow verifies tag-to-manifest version parity, runs all tests and `./scripts/verify-docs.sh`, builds 100% static `musl` binaries for `x86_64` and `aarch64`, generates `SHA256SUMS`, and publishes the GitHub Release (including `install.sh`); if `CARGO_REGISTRY_TOKEN` is configured, it also publishes to `crates.io`.
-4. You can also trigger `workflow_dispatch` manually in GitHub Actions to dry-run full musl builds without creating a release.
+4. The workflow verifies tag-to-manifest version parity, **enforces a non-empty `## [X.Y.Z]` section in `CHANGELOG.md`**, runs all tests and `./scripts/verify-docs.sh`, builds Linux static `musl` binaries (`x86_64` & `aarch64`) plus the Windows `MSVC` package, generates `SHA256SUMS`, and publishes the extracted changelog section plus install instructions as GitHub Release Notes (with `install.{sh,ps1}` and `uninstall.{sh,ps1}`); if `CARGO_REGISTRY_TOKEN` is configured, it also publishes to `crates.io`.
+5. You can also trigger `workflow_dispatch` manually in GitHub Actions to dry-run full builds without creating a release.
