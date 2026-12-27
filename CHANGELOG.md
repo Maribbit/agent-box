@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-Planned for **`0.2.0`**:
+## [0.2.0] - 2026-12-27
 
 ### Added
 
@@ -53,7 +53,8 @@ Planned for **`0.2.0`**:
 - Bilingual engineering specs with 1-to-1 spec-to-test traceability (`scripts/verify-docs.sh`).
 - Automated static `musl` binary releases (`x86_64` & `aarch64`), `SHA256SUMS`, and `scripts/install.sh`.
 
-[Unreleased]: https://github.com/Maribbit/agent-box/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/Maribbit/agent-box/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Maribbit/agent-box/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/Maribbit/agent-box/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Maribbit/agent-box/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Maribbit/agent-box/releases/tag/v0.1.0
