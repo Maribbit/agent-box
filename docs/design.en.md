@@ -223,6 +223,7 @@ warn_ratio = 0.75          # anon / memory_max warning threshold
 * `agent-box status [--json]`: Outputs active session snapshots as a summary table or versioned JSON.
 * `agent-box kill <name> [--children-only] [--force]`: Tears down an entire session or sweeps child/orphan processes only.
 * `agent-box top`: Launches the interactive TUI task manager.
+* `agent-box update [--version <ver>] [--force]`: Zero-dependency updater for standalone binaries (prints Cargo upgrade instructions for Cargo-managed installs).
 
 #### 3.6.3 Built-in TUI (`agent-box top`)
 
@@ -262,7 +263,7 @@ warn_ratio = 0.75          # anon / memory_max warning threshold
 Because the dependency graph stays pure Rust plus minimal platform APIs (Linux `libc`, Windows `windows-sys`, zero heavy native C dynamic libraries), the primary deliverable for Linux, WSL2, and Windows users is a **zero-dependency standalone single binary**:
 
 1. **Primary Channel (GitHub Releases Single Binaries)**:
-   * Targets: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` (`.tar.gz` + `install.sh`), and `x86_64-pc-windows-msvc` (`.zip` + `install.ps1`), accompanied by `SHA256SUMS`.
+   * Targets: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` (`.tar.gz` + `install.sh` / `uninstall.sh`), and `x86_64-pc-windows-msvc` (`.zip` + `install.ps1` / `uninstall.ps1`), accompanied by `SHA256SUMS`.
 2. **Rust Ecosystem (`crates.io` + `cargo-binstall`)**:
    * Published to `crates.io` for `cargo install agent-box`, with `[package.metadata.binstall]` metadata so `cargo binstall agent-box` fetches prebuilt binaries directly.
 3. **Automated CI & Releases (GitHub Actions)**:

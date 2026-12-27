@@ -7,6 +7,7 @@ use crate::doctor::{probe_and_evaluate_host, render_doctor_report};
 use crate::launcher::run_session;
 use crate::paths::{default_app_slice_dir, default_config_path, default_runtime_dir};
 use crate::tui::run_tui;
+use crate::updater::{UpdateOutcome, cleanup_stale_old_binary, run_update};
 
 #[derive(Debug, Parser, PartialEq)]
 #[command(
@@ -51,6 +52,15 @@ pub enum Commands {
         /// Polling refresh interval in milliseconds (minimum 100ms)
         #[arg(long = "interval-ms", default_value_t = 500)]
         interval_ms: u64,
+    },
+    /// Update standalone `agent-box` binary using the official install script
+    Update {
+        /// Target release version (e.g. `0.2.0` or `v0.2.0`; defaults to `latest`)
+        #[arg(long)]
+        version: Option<String>,
+        /// Reinstall even if already on the target version
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -158,6 +168,9 @@ pub fn render_status_table(snapshot: &StatusSnapshot) -> String {
 
 /// Executes the parsed CLI and returns the desired process exit code.
 pub fn execute_cli() -> i32 {
+    if let Ok(exe) = std::env::current_exe() {
+        cleanup_stale_old_binary(&exe);
+    }
     let cli = Cli::parse();
     match cli.command {
         Commands::Doctor { json } => {
@@ -279,6 +292,30 @@ pub fn execute_cli() -> i32 {
                 }
             }
         }
+        Commands::Update { version, force } => match run_update(version.as_deref(), force) {
+            Ok(UpdateOutcome::ManagedByCargo { exe_path }) => {
+                println!(
+                    "`agent-box` appears to be installed via Cargo ({}).",
+                    exe_path.display()
+                );
+                println!("Run one of the following to update:");
+                println!("  cargo binstall agent-box");
+                println!("  cargo install agent-box --force");
+                0
+            }
+            Ok(UpdateOutcome::AlreadyUpToDate { version }) => {
+                println!("agent-box is already up to date (v{version}).");
+                0
+            }
+            Ok(UpdateOutcome::Updated { target_tag }) => {
+                println!("agent-box updated successfully (target: {target_tag}).");
+                0
+            }
+            Err(e) => {
+                eprintln!("update error: {e}");
+                1
+            }
+        },
     }
 }
 
@@ -511,5 +548,28 @@ mod tests {
             Commands::Run(r) => assert_eq!(r.nested_policy, None),
             _ => panic!("expected Run command"),
         }
+    }
+
+    /// Spec: T-CLI-006
+    #[test]
+    fn t_cli_006_update_subcommand_parsing() {
+        let bare = Cli::try_parse_from(["agent-box", "update"]).unwrap();
+        assert_eq!(
+            bare.command,
+            Commands::Update {
+                version: None,
+                force: false,
+            }
+        );
+
+        let pinned =
+            Cli::try_parse_from(["agent-box", "update", "--version", "0.2.0", "--force"]).unwrap();
+        assert_eq!(
+            pinned.command,
+            Commands::Update {
+                version: Some("0.2.0".to_string()),
+                force: true,
+            }
+        );
     }
 }

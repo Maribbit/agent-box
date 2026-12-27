@@ -4,6 +4,8 @@ set -eu
 REPO="${AGENT_BOX_REPO:-Maribbit/agent-box}"
 VERSION="${AGENT_BOX_VERSION:-latest}"
 INSTALL_DIR="${AGENT_BOX_INSTALL_DIR:-$HOME/.local/bin}"
+FORCE="${AGENT_BOX_FORCE:-0}"
+CURRENT_VERSION="${AGENT_BOX_CURRENT_VERSION:-}"
 
 log() {
   printf '[agent-box-install] %s\n' "$*"
@@ -14,9 +16,16 @@ die() {
   exit 1
 }
 
+is_truthy() {
+  case "$1" in
+    1|true|TRUE|yes|YES) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 OS="$(uname -s)"
 if [ "$OS" != "Linux" ]; then
-  die "agent-box only supports Linux / WSL2 (detected OS: $OS). On Windows, run this script inside your WSL2 Linux shell."
+  die "agent-box only supports Linux / WSL2 (detected OS: $OS). On Windows, run scripts/install.ps1 instead."
 fi
 
 ARCH="$(uname -m)"
@@ -68,6 +77,19 @@ resolve_version() {
 }
 
 TAG="$(resolve_version)"
+TAG_PLAIN="${TAG#v}"
+
+if [ -z "$CURRENT_VERSION" ] && [ -x "${INSTALL_DIR}/agent-box" ]; then
+  raw_ver="$("${INSTALL_DIR}/agent-box" --version 2>/dev/null || true)"
+  CURRENT_VERSION="$(printf '%s' "$raw_ver" | awk '{print $2}')"
+fi
+CURRENT_PLAIN="${CURRENT_VERSION#v}"
+
+if ! is_truthy "$FORCE" && [ -n "$CURRENT_PLAIN" ] && [ "$CURRENT_PLAIN" = "$TAG_PLAIN" ]; then
+  log "Already up to date (${TAG})."
+  exit 0
+fi
+
 ARCHIVE="agent-box-${TAG}-${TARGET}.tar.gz"
 BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 

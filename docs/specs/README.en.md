@@ -23,6 +23,7 @@ Per the standards in the [Contributing Guide](../contributing.en.md):
 | `CTL` | Tiered Controller | [controller.zh.md](./controller.zh.md) / [controller.en.md](./controller.en.md) | Cross-platform target resolution, single-PID kill, children-only sweep (`--children-only`), full scope / Job teardown | Implemented (Cross-Platform) |
 | `CLI` | CLI & JSON Contract | [cli.zh.md](./cli.zh.md) / [cli.en.md](./cli.en.md) | CLI flag parsing (including `--nested`), exit codes, `status --json` Schema v2 serialization contract | Implemented (Cross-Platform) |
 | `TUI` | Interactive TUI | [tui.zh.md](./tui.zh.md) / [tui.en.md](./tui.en.md) | `top` view state machine, dual-color memory bar rendering, cross-platform keybindings & confirmation flows | Implemented (Cross-Platform) |
+| `UPD` | Self-Update & Version Management | [updater.zh.md](./updater.zh.md) / [updater.en.md](./updater.en.md) | Install-source detection, zero-dependency `update` delegation, Windows `.exe.old` staging/rollback & cleanup | Implemented (Cross-Platform) |
 
 > When introducing a new module, register a unique `<MOD>` code in the table above before creating its `.zh.md` and `.en.md` files.
 

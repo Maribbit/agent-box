@@ -223,6 +223,7 @@ warn_ratio = 0.75          # anon / memory_max 预警比例
 * `agent-box status [--json]`：输出所有活跃会话快照（表格或标准 JSON）。
 * `agent-box kill <name> [--children-only] [--force]`：清场整个会话，或仅清理子进程/孤儿进程。
 * `agent-box top`：内置交互式 TUI 任务管理器。
+* `agent-box update [--version <ver>] [--force]`：零依赖升级独立二进制（Cargo 安装渠道输出对应升级命令指引）。
 
 #### 3.6.3 内置 TUI（`agent-box top`）
 
@@ -262,7 +263,7 @@ warn_ratio = 0.75          # anon / memory_max 预警比例
 依赖栈全程保持纯 Rust 与平台最小系统 API（Linux `libc`、Windows `windows-sys`，无重型 C 动态库依赖），面向 Linux / WSL2 与原生 Windows 用户以**零依赖静态/独立单二进制**为核心交付形态：
 
 1. **主分发渠道（GitHub Releases 单二进制包）**：
-   * 目标产物：`x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`（`.tar.gz` + `install.sh`）以及 `x86_64-pc-windows-msvc`（`.zip` + `install.ps1`），附带 `SHA256SUMS`。
+   * 目标产物：`x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`（`.tar.gz` + `install.sh` / `uninstall.sh`）以及 `x86_64-pc-windows-msvc`（`.zip` + `install.ps1` / `uninstall.ps1`），附带 `SHA256SUMS`。
 2. **Rust 生态渠道（`crates.io` + `cargo-binstall`）**：
    * 支持 `cargo install agent-box` 源码安装，并配置 `[package.metadata.binstall]` 元数据，支持 `cargo binstall agent-box` 直接拉取预编译包。
 3. **自动化 CI / Release（GitHub Actions）**：

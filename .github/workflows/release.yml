@@ -62,8 +62,8 @@ jobs:
       - name: Verify docs & 1-to-1 spec-test parity
         run: bash scripts/verify-docs.sh
 
-      - name: Verify install script syntax
-        run: sh -n scripts/install.sh
+      - name: Verify install/uninstall script syntax
+        run: sh -n scripts/install.sh && sh -n scripts/uninstall.sh
 
   build-linux:
     needs: verify
@@ -183,7 +183,9 @@ jobs:
           DIST_DIR: ${{ runner.temp }}/dist
         run: |
           cp scripts/install.sh "${DIST_DIR}/install.sh"
+          cp scripts/uninstall.sh "${DIST_DIR}/uninstall.sh"
           cp scripts/install.ps1 "${DIST_DIR}/install.ps1"
+          cp scripts/uninstall.ps1 "${DIST_DIR}/uninstall.ps1"
           (cd "${DIST_DIR}" && sha256sum agent-box-*.tar.gz agent-box-*.zip > SHA256SUMS)
           cat "${DIST_DIR}/SHA256SUMS"
 
@@ -199,7 +201,9 @@ jobs:
               "${DIST_DIR}"/agent-box-*.zip \
               "${DIST_DIR}/SHA256SUMS" \
               "${DIST_DIR}/install.sh" \
+              "${DIST_DIR}/uninstall.sh" \
               "${DIST_DIR}/install.ps1" \
+              "${DIST_DIR}/uninstall.ps1" \
               --clobber
           else
             gh release create "$TAG" \
@@ -207,7 +211,9 @@ jobs:
               "${DIST_DIR}"/agent-box-*.zip \
               "${DIST_DIR}/SHA256SUMS" \
               "${DIST_DIR}/install.sh" \
+              "${DIST_DIR}/uninstall.sh" \
               "${DIST_DIR}/install.ps1" \
+              "${DIST_DIR}/uninstall.ps1" \
               --title "agent-box ${TAG}" \
               --generate-notes
           fi

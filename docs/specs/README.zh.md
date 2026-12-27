@@ -23,6 +23,7 @@
 | `CTL` | 分级控制器 | [controller.zh.md](./controller.zh.md) / [controller.en.md](./controller.en.md) | 跨平台目标解析、单 PID 点杀、仅清理子进程（`--children-only`）、整组 scope / Job 清场 | 已实现 (跨平台) |
 | `CLI` | 命令行与 JSON 契约 | [cli.zh.md](./cli.zh.md) / [cli.en.md](./cli.en.md) | CLI 参数解析（含 `--nested`）、退出码约定、`status --json` Schema v2 序列化契约 | 已实现 (跨平台) |
 | `TUI` | 交互式终端界面 | [tui.zh.md](./tui.zh.md) / [tui.en.md](./tui.en.md) | `top` 视图状态机、双色内存条渲染、跨平台快捷键交互与确认流 | 已实现 (跨平台) |
+| `UPD` | 更新与版本管理 | [updater.zh.md](./updater.zh.md) / [updater.en.md](./updater.en.md) | 安装来源识别、零依赖 `update` 子命令委派、Windows `.exe.old` 暂存回滚与清理 | 已实现 (跨平台) |
 
 > 新增模块时，须先在上表中注册唯一的 `<MOD>` 代号，再创建对应的 `.zh.md` 与 `.en.md` 文件。
 

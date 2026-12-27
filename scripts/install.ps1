@@ -1,8 +1,20 @@
+param(
+    [switch]$Force,
+    [switch]$AddToPath
+)
+
 $ErrorActionPreference = "Stop"
+
+function Test-Truthy([string]$Value) {
+    return $Value -match '^(1|true|yes)$'
+}
 
 $Repo = if ($env:AGENT_BOX_REPO) { $env:AGENT_BOX_REPO } else { "Maribbit/agent-box" }
 $Version = if ($env:AGENT_BOX_VERSION) { $env:AGENT_BOX_VERSION } else { "latest" }
 $InstallDir = if ($env:AGENT_BOX_INSTALL_DIR) { $env:AGENT_BOX_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "agent-box\bin" }
+$ForceInstall = $Force.IsPresent -or (Test-Truthy $env:AGENT_BOX_FORCE)
+$ShouldAddToPath = $AddToPath.IsPresent -or (Test-Truthy $env:AGENT_BOX_ADD_TO_PATH)
+$CurrentVersion = if ($env:AGENT_BOX_CURRENT_VERSION) { $env:AGENT_BOX_CURRENT_VERSION } else { "" }
 
 function Write-Log([string]$Message) {
     Write-Host "[agent-box-install] $Message"
@@ -26,10 +38,33 @@ if ($Version -eq "latest") {
     if (-not $Tag) {
         Fail "Could not resolve latest release tag from $ApiUrl"
     }
-} elseif ($Version.StartsWith("v")) {
-    $Tag = $Version
+} elseif ($Version.StartsWith("v") -or $Version.StartsWith("V")) {
+    $Tag = "v" + $Version.Substring(1)
 } else {
     $Tag = "v$Version"
+}
+
+$ExeDest = Join-Path $InstallDir "agent-box.exe"
+$TagPlain = $Tag.TrimStart("v", "V")
+
+if (-not $CurrentVersion -and (Test-Path $ExeDest)) {
+    try {
+        $RawVer = & $ExeDest --version 2>$null
+        if ($RawVer) {
+            $Parts = ($RawVer.ToString().Trim()) -split "\s+"
+            if ($Parts.Length -ge 2) {
+                $CurrentVersion = $Parts[1]
+            }
+        }
+    } catch {
+        # Ignore version probe failure and proceed with install.
+    }
+}
+$CurrentPlain = $CurrentVersion.Trim().TrimStart("v", "V")
+
+if (-not $ForceInstall -and $CurrentPlain -and ($CurrentPlain -eq $TagPlain)) {
+    Write-Log "Already up to date ($Tag)."
+    exit 0
 }
 
 $Archive = "agent-box-$Tag-$Target.zip"
@@ -57,25 +92,46 @@ try {
         Fail "SHA-256 mismatch for $Archive (expected $ExpectedHash, got $ActualHash)"
     }
 
-    Write-Log "Installing to $InstallDir\agent-box.exe..."
+    Write-Log "Installing to $ExeDest..."
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     Expand-Archive -Path $ArchivePath -DestinationPath $TmpDir -Force
     $ExeSource = Join-Path $TmpDir "agent-box.exe"
     if (-not (Test-Path $ExeSource)) {
         Fail "agent-box.exe not found inside $Archive"
     }
-    $ExeDest = Join-Path $InstallDir "agent-box.exe"
-    Move-Item -Path $ExeSource -Destination $ExeDest -Force
+
+    try {
+        Move-Item -Path $ExeSource -Destination $ExeDest -Force
+    } catch {
+        # Running executable on Windows cannot be overwritten directly; rename it to `.old` first.
+        if (Test-Path $ExeDest) {
+            $BackupPath = "$ExeDest.old"
+            if (Test-Path $BackupPath) {
+                Remove-Item -Path $BackupPath -Force -ErrorAction SilentlyContinue
+            }
+            Rename-Item -Path $ExeDest -NewName "agent-box.exe.old" -Force
+        }
+        Move-Item -Path $ExeSource -Destination $ExeDest -Force
+    }
 
     $InstalledVersion = & $ExeDest --version
     Write-Log "Installed successfully: $InstalledVersion"
 
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    $PathEntries = if ($UserPath) { $UserPath.Split(";") } else { @() }
-    if (-not ($PathEntries -contains $InstallDir)) {
-        Write-Log "NOTE: $InstallDir is not in your User PATH. Add it with:"
-        Write-Host "  `$p = [Environment]::GetEnvironmentVariable('Path', 'User')"
-        Write-Host "  [Environment]::SetEnvironmentVariable('Path', `"`$p;$InstallDir`", 'User')"
+    $NormInstall = $InstallDir.TrimEnd("\").ToLowerInvariant()
+    $PathEntries = if ($UserPath) { $UserPath.Split(";") | Where-Object { $_ -ne "" } } else { @() }
+    $AlreadyInPath = $PathEntries | Where-Object { $_.TrimEnd("\").ToLowerInvariant() -eq $NormInstall }
+
+    if (-not $AlreadyInPath) {
+        if ($ShouldAddToPath) {
+            $NewPath = (@($PathEntries) + $InstallDir) -join ";"
+            [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
+            Write-Log "Added $InstallDir to your User PATH (restart your terminal to apply)."
+        } else {
+            Write-Log "NOTE: $InstallDir is not in your User PATH. Re-run with -AddToPath or run:"
+            Write-Host "  `$p = [Environment]::GetEnvironmentVariable('Path', 'User')"
+            Write-Host "  [Environment]::SetEnvironmentVariable('Path', `"`$p;$InstallDir`", 'User')"
+        }
     }
 
     Write-Log "Run 'agent-box doctor' to verify your Windows Job Object environment."

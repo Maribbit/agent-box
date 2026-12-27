@@ -144,6 +144,48 @@ alias codex='agent-box run -- codex'
 
 ---
 
+## Update & Uninstall
+
+### Update
+
+* **Standalone binary (Linux / WSL2 / Windows)**:
+  ```bash
+  # Zero-dependency updater (delegates to install.sh / install.ps1)
+  agent-box update
+
+  # Pin a version or force reinstall
+  agent-box update --version 0.2.0 --force
+  ```
+  You can also re-run the official installer directly (`install.sh` / `install.ps1`).
+* **Cargo / `cargo-binstall`**:
+  ```bash
+  cargo binstall agent-box
+  # or
+  cargo install agent-box --force
+  ```
+
+### Uninstall
+
+* **Standalone binary (Linux / WSL2)**:
+  ```bash
+  curl -fsSL https://github.com/Maribbit/agent-box/releases/latest/download/uninstall.sh | sh
+  # To also remove ~/.config/agent-box/config.toml:
+  AGENT_BOX_PURGE=1 curl -fsSL https://github.com/Maribbit/agent-box/releases/latest/download/uninstall.sh | sh
+  ```
+* **Standalone binary (Native Windows PowerShell)**:
+  ```powershell
+  irm https://github.com/Maribbit/agent-box/releases/latest/download/uninstall.ps1 | iex
+  # To also remove %APPDATA%\agent-box\config.toml:
+  $env:AGENT_BOX_PURGE = "1"; irm https://github.com/Maribbit/agent-box/releases/latest/download/uninstall.ps1 | iex
+  ```
+  *(Both uninstallers check for active sessions first, keep your `config.toml` by default, and on Windows cleanly remove the binary directory from your User `PATH`. Pass `--force` / `$env:AGENT_BOX_FORCE="1"` to override active-session checks.)*
+* **Cargo**:
+  ```bash
+  cargo uninstall agent-box
+  ```
+
+---
+
 ## Documentation / 文档导航
 
 All engineering docs and module specifications are maintained bilingually (English & 简体中文) with 1-to-1 spec-to-test traceability:

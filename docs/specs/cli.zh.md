@@ -17,6 +17,7 @@
 * `agent-box status [--json]`
 * `agent-box kill <name> [--children-only] [--force]`
 * `agent-box top [--interval-ms <ms>]`
+* `agent-box update [--version <ver>] [--force]`
 
 ### 2.2 `status --json` Schema v2 契约
 
@@ -49,3 +50,4 @@
 | `T-CLI-003` | 空会话场景的 JSON 与表格渲染 | `sessions: []` 的空快照 | JSON 反序列化 `sessions` 为空数组；表格输出非空且包含明确空状态提示 | `t_cli_003_` |
 | `T-CLI-004` | `top` 子命令解析与 `status` 表格端口/Git 列渲染 | 解析 `top` 与 `top --interval-ms 1000`；渲染含监听端口与脏文件数的会话快照 | 刷新间隔精确解析；表格包含端口列表与脏文件数 | `t_cli_004_` |
 | `T-CLI-005` | `run --nested` 参数解析 | 解析 `run --nested passthrough -- cmd`、`run --nested deny -- cmd` 及未指定 `--nested` | 精确映射为 `Some("passthrough")`、`Some("deny")` 与 `None` | `t_cli_005_` |
+| `T-CLI-006` | `update` 子命令参数解析 | 解析 `update` 与 `update --version 0.2.0 --force` | 精确映射 `version` 与 `force` 标志 | `t_cli_006_` |

@@ -7,3 +7,4 @@ pub mod launcher;
 pub mod paths;
 pub mod platform;
 pub mod tui;
+pub mod updater;
