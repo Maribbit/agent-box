@@ -272,18 +272,14 @@ pub fn read_scope_pids(scope_dir: &Path) -> io::Result<Vec<u32>> {
     Ok(pids)
 }
 
+#[cfg(unix)]
 fn is_transient_proc_error(err: &io::Error) -> bool {
-    if matches!(err.kind(), io::ErrorKind::NotFound) {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        err.raw_os_error() == Some(libc::ESRCH)
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
+    matches!(err.kind(), io::ErrorKind::NotFound) || err.raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(not(unix))]
+fn is_transient_proc_error(err: &io::Error) -> bool {
+    matches!(err.kind(), io::ErrorKind::NotFound)
 }
 
 fn read_process_info(
