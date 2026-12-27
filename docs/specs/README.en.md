@@ -16,13 +16,13 @@ Per the standards in the [Contributing Guide](../contributing.en.md):
 
 | Module Code (`<MOD>`) | Module Name | Spec Files | Scope | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `CFG` | Config & Session Naming | [config.zh.md](./config.zh.md) / [config.en.md](./config.en.md) | `config.toml` parsing, byte-unit parsing, CLI override precedence, default session ID generation | Implemented (Phase 1) |
-| `DOC` | Environment Diagnostics | [doctor.zh.md](./doctor.zh.md) / [doctor.en.md](./doctor.en.md) | `cgroup2`, systemd user delegation, controllers, PSI & Swap checks, remediation output | Implemented (Phase 1) |
-| `RUN` | Launcher & Guardrails | [launcher.zh.md](./launcher.zh.md) / [launcher.en.md](./launcher.en.md) | `systemd-run` argument builder, version compatibility, TTY `termios` guard, metadata lifecycle | Implemented (Phase 1) |
-| `COL` | Collector & Health Status | [collector.zh.md](./collector.zh.md) / [collector.en.md](./collector.en.md) | Memory breakdown (`anon`/`file`), PSI, process tree & orphan detection, port mapping, Git status, metadata GC | Implemented (Phase 2) |
-| `CTL` | Tiered Controller | [controller.zh.md](./controller.zh.md) / [controller.en.md](./controller.en.md) | Single-PID kill, children-only sweep (`--children-only`), full scope teardown | Implemented (Phase 2) |
-| `CLI` | CLI & JSON Contract | [cli.zh.md](./cli.zh.md) / [cli.en.md](./cli.en.md) | CLI flag parsing, exit codes, `status --json` Schema v2 serialization contract | Implemented (Phase 2) |
-| `TUI` | Interactive TUI | [tui.zh.md](./tui.zh.md) / [tui.en.md](./tui.en.md) | `top` view state machine, dual-color memory bar rendering, keybindings & confirmation flows | Implemented (Phase 2) |
+| `CFG` | Config & Session Naming | [config.zh.md](./config.zh.md) / [config.en.md](./config.en.md) | Cross-platform `config.toml` parsing, byte-unit & Windows CPU rate conversion, `nested_policy`, CLI override precedence, default session IDs & unit mapping | Implemented (Cross-Platform) |
+| `DOC` | Environment Diagnostics | [doctor.zh.md](./doctor.zh.md) / [doctor.en.md](./doctor.en.md) | Linux/WSL2 (`cgroup2`, systemd delegation, controllers, PSI, Swap) & Windows (Job Object, version, memory, VT, runtime dir) checks and remediations | Implemented (Cross-Platform) |
+| `RUN` | Launcher & Guardrails | [launcher.zh.md](./launcher.zh.md) / [launcher.en.md](./launcher.en.md) | Linux `systemd-run` & Windows Job Object launch, nesting guard, TTY/Console guard, unified exit auto-cleanup, metadata lifecycle | Implemented (Cross-Platform) |
+| `COL` | Collector & Health Status | [collector.zh.md](./collector.zh.md) / [collector.en.md](./collector.en.md) | Linux cgroup/`/proc` & Windows Job Object/Win32 collection, process tree & orphan detection, port mapping, Git status, metadata GC | Implemented (Cross-Platform) |
+| `CTL` | Tiered Controller | [controller.zh.md](./controller.zh.md) / [controller.en.md](./controller.en.md) | Cross-platform target resolution, single-PID kill, children-only sweep (`--children-only`), full scope / Job teardown | Implemented (Cross-Platform) |
+| `CLI` | CLI & JSON Contract | [cli.zh.md](./cli.zh.md) / [cli.en.md](./cli.en.md) | CLI flag parsing (including `--nested`), exit codes, `status --json` Schema v2 serialization contract | Implemented (Cross-Platform) |
+| `TUI` | Interactive TUI | [tui.zh.md](./tui.zh.md) / [tui.en.md](./tui.en.md) | `top` view state machine, dual-color memory bar rendering, cross-platform keybindings & confirmation flows | Implemented (Cross-Platform) |
 
 > When introducing a new module, register a unique `<MOD>` code in the table above before creating its `.zh.md` and `.en.md` files.
 

@@ -13,7 +13,7 @@
 ### 2.1 子命令集合
 
 * `agent-box doctor [--json]`
-* `agent-box run [--name <id>] [--mem <size>] [--swap <size>] [--high <size>] [--tasks <n>] [--cpu <quota>] [--oom-policy <continue|kill>] -- <cmd...>`
+* `agent-box run [--name <id>] [--mem <size>] [--swap <size>] [--high <size>] [--tasks <n>] [--cpu <quota>] [--oom-policy <continue|kill>] [--nested <passthrough|deny>] -- <cmd...>`
 * `agent-box status [--json]`
 * `agent-box kill <name> [--children-only] [--force]`
 * `agent-box top [--interval-ms <ms>]`
@@ -48,3 +48,4 @@
 | `T-CLI-002` | `status --json` Schema v2 序列化契约 | 构造包含内存/PSI/孤儿进程的快照模型并序列化 | JSON 含 `schema_version: 2` 及全体规范字段（含 `ports: []` 与 `workspace_dirty_files: null`） | `t_cli_002_` |
 | `T-CLI-003` | 空会话场景的 JSON 与表格渲染 | `sessions: []` 的空快照 | JSON 反序列化 `sessions` 为空数组；表格输出非空且包含明确空状态提示 | `t_cli_003_` |
 | `T-CLI-004` | `top` 子命令解析与 `status` 表格端口/Git 列渲染 | 解析 `top` 与 `top --interval-ms 1000`；渲染含监听端口与脏文件数的会话快照 | 刷新间隔精确解析；表格包含端口列表与脏文件数 | `t_cli_004_` |
+| `T-CLI-005` | `run --nested` 参数解析 | 解析 `run --nested passthrough -- cmd`、`run --nested deny -- cmd` 及未指定 `--nested` | 精确映射为 `Some("passthrough")`、`Some("deny")` 与 `None` | `t_cli_005_` |

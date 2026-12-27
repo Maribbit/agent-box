@@ -28,8 +28,8 @@
 ### 2.3 交互快捷键与确认流
 
 * `k`（单进程点杀）：
-  * 首次对某 `pid` 按下 `k`：向该进程发送 `SIGTERM`，并在状态栏提示“再次按 `k` 升级为 `SIGKILL`”，同时记录待升级目标 `(session_id, pid)`。
-  * 在未切换目标前再次按下 `k`：对该 `pid` 发送 `SIGKILL` 并清空待升级状态。
+  * 首次对某 `pid` 按下 `k`：向该进程发送温和终止信号（`SignalMode::Graceful`：Linux `SIGTERM` / Windows 尽力尝试控制台中断并退回 `TerminateProcess`），并在状态栏提示“再次按 `k` 升级为强制终止”，同时记录待升级目标 `(session_id, pid)`。
+  * 在未切换目标前再次按下 `k`：对该 `pid` 发送强制终止信号（`SignalMode::Force`：Linux `SIGKILL` / Windows `TerminateProcess`）并清空待升级状态。
 * `c`（仅清子进程）：调用 `CTL` 的 `--children-only` 清理当前选中会话的全部子进程与孤儿进程，保留主进程。
 * `K`（整组连根清场，带二次确认）：
   * 按下 `K` 进入确认态（`ConfirmFullKill`），状态栏高亮提示 `Press y/Enter to stop <id>, any other key to cancel`。

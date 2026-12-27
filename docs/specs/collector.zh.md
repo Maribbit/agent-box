@@ -6,7 +6,7 @@
 
 ## 1. 范围与职责
 
-`COL` 模块负责无外部子进程依赖地读取 `cgroups v2`、`/proc`（含 `/proc/net/tcp{,6}` 监听端口映射）与运行态元数据目录，组装全量会话快照（含内存细分、PSI 压力、进程树与孤儿判定、端口归属、健康状态评级），并通过按 CWD 去重的异步/限时 `git status --porcelain` 补充工作区改动数，同时执行失效元数据自动回收（GC）。
+`COL` 模块负责无外部进程探测子命令地读取内核运行态（Linux `cgroups v2` + `/proc` + `/proc/net/tcp{,6}`，或 Windows Named Job Object + Win32 API），组装全量会话快照（含内存细分、PSI 压力、进程树与孤儿判定、端口归属、健康状态评级），并通过按 CWD 去重的异步/限时 `git status --porcelain` 补充工作区改动数，同时执行失效元数据自动回收（GC）。
 
 ## 2. 核心规则与行为定义
 
@@ -54,6 +54,15 @@
 2. 若目标目录处于 Git 仓库中，返回非空输出行数作为 `Some(count)`；若非 Git 仓库、目录不存在或执行超时，降级返回 `None`，不阻断其余采集。
 3. 在 TUI 等高频刷新场景下，支持外部传入异步缓存的 `cwd -> Option<u64>` 映射表，避免主渲染循环阻塞。
 
+### 2.6 原生 Windows 采集规则
+
+1. **会话发现与元数据 GC**：扫描 runtime 目录 `*.json`，尝试 `OpenJobObjectW(JOB_OBJECT_QUERY, ...)` 打开 `Local\agent-box-<id>`；若无法打开且记录的 `root_pid` 已不再存活，则自动删除过期 JSON。
+2. **进程列表与指标**：
+   * 通过 `JobObjectBasicProcessIdList` 获取活跃 PID 集合（遇到 `ERROR_MORE_DATA` 自动扩容重试），结合 `JobObjectExtendedLimitInformation` 读取 `JobMemoryLimit` 与 `ActiveProcessLimit`。
+   * 通过单次 `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)` 映射 `pid -> (ppid, exe_name)`，孤儿判定复用 `!S.contains(&ppid) && Some(pid) != root_pid`。
+   * 逐 PID 读取 `K32GetProcessMemoryInfo`（`PROCESS_MEMORY_COUNTERS_EX`）：累加 `PrivateUsage` 作为会话 `anon_bytes`（`file_bytes = 0`），`WorkingSetSize` 作为单进程 `rss_bytes`；通过 `NtQueryInformationProcess(ProcessCommandLineInformation)` 读取命令行（失败回退 `exe_name`）。
+3. **监听端口映射**：调用 `GetExtendedTcpTable`（`AF_INET` / `AF_INET6`，`TCP_TABLE_OWNER_PID_LISTENER`），通过纯解析函数过滤活跃 PID 并按 `(port, proto, addr, pid)` 排序去重。
+
 ## 3. 边界条件与错误处理
 
 * 遍历 `/proc/<pid>/*` 时若遇到进程瞬时退出造成的 `NotFound` (`ENOENT`) 或 `ESRCH`，静默跳过该 PID，不得导致整次快照采集失败。
@@ -72,3 +81,5 @@
 | `T-COL-006` | `systemd-run` 启动竞态期保护元数据不被 GC 误删 | runtime 含 `starting.json`（`root_pid=400`），其 scope 尚未建立但 `/proc/400` 存活 | `starting.json` 不被 GC 删除 | `t_col_006_` |
 | `T-COL-007` | `/proc/net/tcp{,6}` 监听端口解析与 PID FD 绑定 | 合成 `tcp`/`tcp6`（含 `0A` LISTEN 与 `01` ESTABLISHED）及进程 `fd` 指向 `socket:[inode]` | 精准解析 IPv4 (`127.0.0.1`) 与 IPv6 (`::`/`::1`) 监听端口并绑定到对应 PID，忽略非 LISTEN 条目 | `t_col_007_` |
 | `T-COL-008` | 按 CWD 去重的 Git 脏文件统计与非仓库降级 | 临时干净仓库、含修改/未跟踪文件的脏仓库、及普通非 Git 目录 | 干净仓库返回 `Some(0)`、脏仓库返回精确改动数、非 Git 目录返回 `None` 且共享 CWD 去重复用 | `t_col_008_` |
+| `T-COL-009` | Windows TCP/TCPv6 监听表解析与 PID 过滤 | 合成 IPv4/IPv6 原始监听行（含匹配与非目标 PID 及重复项） | 仅保留目标 PID 的监听端口并按 `(port, proto, addr, pid)` 排序去重 | `t_col_009_` |
+| `T-COL-010` | Windows 实测 Job Object 会话采集与过期元数据 GC | 在 Windows 上创建真实命名 Job Object 写入元数据并放置一条已死会话 JSON | 采集返回活跃会话及内存/进程详情，过期 JSON 被自动 GC 删除 | `t_col_010_` |

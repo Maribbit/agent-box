@@ -6,7 +6,7 @@
 
 ## 1. Scope & Responsibilities
 
-The `COL` module reads `cgroups v2`, `/proc` (including `/proc/net/tcp{,6}` listening port bindings), and transient runtime metadata without spawning process-inspection subprocesses, assembling active session snapshots (memory breakdown, PSI pressure, process tree with orphan detection, listening ports, and health classification), supplementing workspace Git dirty counts via deduplicated timeout-guarded `git status --porcelain`, and garbage-collecting stale metadata.
+The `COL` module reads kernel state without spawning process-inspection subprocesses (Linux `cgroups v2` + `/proc` + `/proc/net/tcp{,6}`, or Windows Named Job Objects + Win32 APIs), assembling active session snapshots (memory breakdown, PSI pressure, process tree with orphan detection, listening ports, and health classification), supplementing workspace Git dirty counts via deduplicated timeout-guarded `git status --porcelain`, and garbage-collecting stale metadata.
 
 ## 2. Normative Rules & Behavior
 
@@ -54,6 +54,15 @@ The `COL` module reads `cgroups v2`, `/proc` (including `/proc/net/tcp{,6}` list
 2. Count non-empty output lines as `Some(count)` for Git repositories; gracefully degrade to `None` for non-Git directories, missing paths, or timeouts without failing snapshot collection.
 3. Accept externally cached asynchronous `cwd -> Option<u64>` maps so TUI rendering never blocks on Git I/O.
 
+### 2.6 Native Windows Collection Rules
+
+1. **Session Discovery & Metadata GC**: Scan `*.json` in the runtime directory and attempt `OpenJobObjectW(JOB_OBJECT_QUERY, ...)` on `Local\agent-box-<id>`. If opening fails AND `root_pid` is no longer alive, delete the stale JSON file automatically.
+2. **Process List & Metrics**:
+   * Query `JobObjectBasicProcessIdList` (growing buffer on `ERROR_MORE_DATA`) for active PIDs and `JobObjectExtendedLimitInformation` for `JobMemoryLimit` / `ActiveProcessLimit`.
+   * Take one `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)` mapping `pid -> (ppid, exe_name)`; orphan detection reuses `!S.contains(&ppid) && Some(pid) != root_pid`.
+   * Per PID, call `K32GetProcessMemoryInfo` (`PROCESS_MEMORY_COUNTERS_EX`): sum `PrivateUsage` as `anon_bytes` (`file_bytes = 0`), record `WorkingSetSize` as `rss_bytes`, and fetch command line via `NtQueryInformationProcess(ProcessCommandLineInformation)` (falling back to `exe_name`).
+3. **Listening Port Mapping**: Call `GetExtendedTcpTable` (`AF_INET` / `AF_INET6`, `TCP_TABLE_OWNER_PID_LISTENER`), delegating row filtering, sorting, and deduplication to a pure cross-platform parser.
+
 ## 3. Edge Cases & Error Handling
 
 * `NotFound` (`ENOENT`) or `ESRCH` races when reading `/proc/<pid>/*` for short-lived processes must be skipped silently without failing the snapshot.
@@ -72,3 +81,5 @@ The `COL` module reads `cgroups v2`, `/proc` (including `/proc/net/tcp{,6}` list
 | `T-COL-006` | Startup race preserves metadata while `root_pid` is alive | Runtime has `starting.json` (`root_pid=400`), scope dir absent, `/proc/400` alive | `starting.json` is preserved and not deleted by GC | `t_col_006_` |
 | `T-COL-007` | `/proc/net/tcp{,6}` LISTEN parsing & PID FD binding | Synthetic `tcp`/`tcp6` (both `0A` LISTEN and `01` ESTABLISHED) plus PID `fd` symlinks to `socket:[inode]` | Decodes IPv4 (`127.0.0.1`) & IPv6 (`::`/`::1`) LISTEN ports bound to PIDs and ignores non-LISTEN rows | `t_col_007_` |
 | `T-COL-008` | Deduplicated Git dirty count & non-repo fallback | Clean temp Git repo, dirty repo with modified/untracked files, and non-Git directory | Returns `Some(0)` for clean repo, exact count for dirty repo, `None` for non-Git dir, deduplicating shared CWDs | `t_col_008_` |
+| `T-COL-009` | Windows TCP/TCPv6 listener table parsing & PID filtering | Synthetic IPv4/IPv6 listener rows (matching, unrelated, and duplicate entries) | Retains only target PIDs sorted and deduplicated by `(port, proto, addr, pid)` | `t_col_009_` |
+| `T-COL-010` | Live Windows Job Object collection & stale metadata GC | Live Named Job Object with metadata plus one stale JSON file on Windows | Collects active session memory/process details and garbage-collects stale JSON | `t_col_010_` |

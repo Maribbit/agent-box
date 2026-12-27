@@ -28,8 +28,8 @@ This module consumes snapshots from `COL` and invokes `CTL` actions; it never pa
 ### 2.3 Keybindings & Confirmation Flow
 
 * `k` (Targeted PID Kill):
-  * First press on a PID sends `SIGTERM`, records pending escalation target `(session_id, pid)`, and prompts "Press `k` again to escalate to `SIGKILL`".
-  * Second consecutive press on the same PID sends `SIGKILL` and clears the pending target.
+  * First press on a PID sends a graceful termination signal (`SignalMode::Graceful`: Linux `SIGTERM` / Windows best-effort console interrupt with `TerminateProcess` fallback), records pending escalation target `(session_id, pid)`, and prompts to press `k` again to escalate to forced kill.
+  * Second consecutive press on the same PID sends a forced termination signal (`SignalMode::Force`: Linux `SIGKILL` / Windows `TerminateProcess`) and clears the pending target.
 * `c` (Children-Only Sweep): Invokes `CTL` `--children-only` on the selected session, preserving `root_pid`.
 * `K` (Full Session Teardown with Confirmation):
   * Enters `ConfirmFullKill` state displaying `Press y/Enter to stop <id>, any other key to cancel`.

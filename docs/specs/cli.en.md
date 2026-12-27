@@ -13,7 +13,7 @@ The `CLI` module defines `agent-box` command-line subcommands and flag parsing, 
 ### 2.1 Subcommands
 
 * `agent-box doctor [--json]`
-* `agent-box run [--name <id>] [--mem <size>] [--swap <size>] [--high <size>] [--tasks <n>] [--cpu <quota>] [--oom-policy <continue|kill>] -- <cmd...>`
+* `agent-box run [--name <id>] [--mem <size>] [--swap <size>] [--high <size>] [--tasks <n>] [--cpu <quota>] [--oom-policy <continue|kill>] [--nested <passthrough|deny>] -- <cmd...>`
 * `agent-box status [--json]`
 * `agent-box kill <name> [--children-only] [--force]`
 * `agent-box top [--interval-ms <ms>]`
@@ -48,3 +48,4 @@ The `CLI` module defines `agent-box` command-line subcommands and flag parsing, 
 | `T-CLI-002` | `status --json` Schema v2 serialization contract | Serialize populated snapshot with memory/PSI/orphan data | JSON contains `schema_version: 2` and all canonical fields (`ports: []`, `workspace_dirty_files: null`) | `t_cli_002_` |
 | `T-CLI-003` | Empty session list JSON & table rendering | Snapshot with `sessions: []` | JSON parses with empty `sessions` array; human output renders clear empty-state notice | `t_cli_003_` |
 | `T-CLI-004` | `top` flag parsing & `status` table ports/Git columns | Parse `top` and `top --interval-ms 1000`; render snapshot with ports & dirty count | Interval parses accurately; rendered table displays listening ports and dirty count | `t_cli_004_` |
+| `T-CLI-005` | `run --nested` flag parsing | Parse `run --nested passthrough -- cmd`, `run --nested deny -- cmd`, and omitted `--nested` | Maps cleanly to `Some("passthrough")`, `Some("deny")`, and `None` | `t_cli_005_` |

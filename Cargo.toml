@@ -3,24 +3,43 @@ name = "agent-box"
 version = "0.1.2"
 edition = "2024"
 rust-version = "1.88"
-description = "Session-level resource guardrail and task manager for Coding Agents on Linux / WSL2"
+description = "Session-level resource guardrail and task manager for foreground process trees on Linux / WSL2 and Windows"
 license = "MIT"
 repository = "https://github.com/Maribbit/agent-box"
 readme = "README.md"
-keywords = ["linux", "wsl", "cgroup", "agent", "tui"]
-categories = ["command-line-utilities", "os::linux-apis"]
+keywords = ["linux", "wsl", "windows", "cgroup", "tui"]
+categories = ["command-line-utilities", "os::linux-apis", "os::windows-apis"]
 exclude = [".github/", "scripts/", "docs/", "dist/"]
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 crossterm = "0.28"
-libc = "0.2"
 ratatui = "0.29"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
 toml = "0.8"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Wdk_System_Threading",
+  "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_Networking_WinSock",
+  "Win32_Security",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_ProcessStatus",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 tempfile = "3.14"

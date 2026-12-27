@@ -4,10 +4,10 @@
 [![Crates.io](https://img.shields.io/crates/v/agent-box.svg)](https://crates.io/crates/agent-box)
 [![Release](https://img.shields.io/github/v/release/Maribbit/agent-box)](https://github.com/Maribbit/agent-box/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Platform: Linux / WSL2](https://img.shields.io/badge/platform-Linux%20%7C%20WSL2-informational)](#prerequisites)
+[![Platform: Linux / WSL2 / Windows](https://img.shields.io/badge/platform-Linux%20%7C%20WSL2%20%7C%20Windows-informational)](#prerequisites)
 
-**A lightweight session-level resource guardrail and task manager for CLI Coding Agents on Linux & WSL2.**  
-> 面向 Linux / WSL2 的轻量级 Coding Agent 会话级资源护栏与任务管理器（[中文设计文档](./docs/design.zh.md) · [中文规格索引](./docs/specs/README.zh.md) · [中文贡献指南](./docs/contributing.zh.md)）。
+**A lightweight session-level resource guardrail and task manager for foreground process trees & CLI Coding Agents on Linux, WSL2 & Windows.**  
+> 面向 Linux / WSL2 / 原生 Windows 的轻量级前台进程树与 Coding Agent 会话级资源护栏与任务管理器（[中文设计文档](./docs/design.zh.md) · [中文规格索引](./docs/specs/README.zh.md) · [中文贡献指南](./docs/contributing.zh.md)）。
 
 ---
 
@@ -15,12 +15,13 @@
 
 Running multiple Coding Agents (`claude`, `codex`, `opencode`, `gemini`, or custom shell loops) side by side on WSL2 or a Linux workstation is great—until a single runaway test suite, bundler, or leaked dev server eats all your RAM, thrashes Swap, and freezes your entire VM (taking your editor with it).
 
-**`agent-box`** wraps any CLI command in a kernel-enforced `systemd --user` transient scope (`cgroups v2`) with zero Docker overhead and a ~1.8 MB static binary:
+**`agent-box`** wraps any CLI command in a kernel-enforced boundary — `systemd --user` transient scope (`cgroups v2`) on Linux/WSL2 or Named Job Object (`Local\agent-box-<id>`) on Native Windows — with zero Docker overhead:
 
-* 🛡️ **Stop the runaway child, keep your conversation** — Enforces `MemoryMax`, `MemorySwapMax=0`, `TasksMax`, optional `CPUQuota`, and `OOMPolicy=continue` by default: when a child process blows past the ceiling, the kernel OOM-kills *that child* without swap-thrashing WSL2 or wiping out your main Agent chat.
-* 🔍 **Kernel truth, no page-cache false alarms** — Reads `cgroups v2` (`anon` working set vs. reclaimable `file` cache + Linux PSI `memory.pressure`) and `/proc` directly. Running `rg` or a large build won't spam bogus memory alerts.
-* 🧹 **See every orphan & port, clean up at the right level** — Track full process trees (including `setsid`/`nohup` daemons reparented to `user@$UID.service`), listening TCP/TCPv6 ports, and workspace Git dirty counts. Sweep only child/orphan processes (`--children-only`) or tear down the whole cgroup atomically.
-* 🧩 **Agent-agnostic & composable** — Zero coupling to any specific Agent or security sandbox. Works with any CLI tool, exports a versioned JSON contract (`status --json`), and nests cleanly around external sandboxes (`bwrap`, `landrun`, `srt`, etc.).
+* 🛡️ **Stop the runaway child, keep your conversation** — Enforces memory, swap/commit, process/task count, optional CPU quota, and `OOMPolicy=continue` by default: when a child process blows past the ceiling, the kernel stops *that child* without swap-thrashing your host or wiping out your main Agent chat.
+* 🔍 **Kernel truth, no page-cache false alarms** — Reads `cgroups v2` (`anon` working set vs. reclaimable `file` cache + Linux PSI `memory.pressure`) and `/proc` on Linux, or Named Job Objects / `PrivateUsage` / `GetExtendedTcpTable` directly on Windows.
+* 🧹 **Unified exit cleanup & full observability** — Track process trees (including detached orphans), listening TCP/TCPv6 ports, and workspace Git dirty counts. Sweep only child/orphan processes (`--children-only`) while running, and automatically tear down any lingering descendants when the root process exits on both Linux and Windows.
+* 🔒 **Nesting & recursion guard** — Combines env vars with kernel-level detection (`/proc/self/cgroup` on Linux, `IsProcessInJob` on Windows). Defaults to `--nested passthrough` so calling `agent-box run` inside an existing session neither spawns escaping sibling scopes nor creates duplicate sessions.
+* 🧩 **Process-agnostic & composable** — Zero coupling to any specific Agent or security sandbox. Works with CLI Agents, builds, test suites, dev servers, or entire shells, and exports a versioned JSON contract (`status --json`).
 
 ---
 
@@ -34,7 +35,13 @@ Running multiple Coding Agents (`claude`, `codex`, `opencode`, `gemini`, or cust
 curl -fsSL https://github.com/Maribbit/agent-box/releases/latest/download/install.sh | sh
 ```
 
-**Or via Cargo / `cargo-binstall` (inside Linux / WSL2 with Rust installed):**
+**Prebuilt binary (Native Windows — `x86_64`, zero runtime dependencies):**
+
+```powershell
+irm https://github.com/Maribbit/agent-box/releases/latest/download/install.ps1 | iex
+```
+
+**Or via Cargo / `cargo-binstall` (Linux, WSL2, or Windows with Rust installed):**
 
 ```bash
 # Fast prebuilt binary via cargo-binstall
@@ -106,7 +113,7 @@ api-refactor           normal    312.4M / 2.00G       3 (1o)   :3000,:5173      
 
 ## Zero-Friction Daily Setup
 
-Put your preferred defaults in `~/.config/agent-box/config.toml`:
+Put your preferred defaults in `~/.config/agent-box/config.toml` (Linux/WSL2) or `%APPDATA%\agent-box\config.toml` (Windows):
 
 ```toml
 [defaults]
@@ -117,9 +124,10 @@ oom_policy = "continue"    # "continue" | "kill"
 tasks_max = 256
 # cpu_quota = "200%"       # Optional
 warn_ratio = 0.75          # anon / memory_max warning ratio
+nested_policy = "passthrough" # "passthrough" | "deny"
 ```
 
-Then add shell aliases to `~/.bashrc` or `~/.zshrc` so every session is protected automatically (session names auto-generate from your current folder, e.g. `backend-a3f1`):
+Then add shell aliases to `~/.bashrc` or `~/.zshrc` (or functions in your PowerShell `$PROFILE`) so every session is protected automatically (session names auto-generate from your current folder, e.g. `backend-a3f1`):
 
 ```bash
 alias claude='agent-box run -- claude'
@@ -130,8 +138,9 @@ alias codex='agent-box run -- codex'
 
 ## Prerequisites
 
-* **OS**: Native Linux (`x86_64` / `aarch64`) or Windows **WSL2** with `systemd=true` and unified `cgroup2`.
-* **No root required**: Runs entirely under `systemd --user` with user cgroup delegation (`Delegate=yes`). Run `agent-box doctor` to verify in one second.
+* **Linux / WSL2**: Native Linux (`x86_64` / `aarch64`) or Windows **WSL2** with `systemd=true`, unified `cgroup2`, and user cgroup delegation (`Delegate=yes`).
+* **Native Windows**: Windows 8 / 10 / 11 (`x86_64`) with nested Job Object support. No administrator privileges required.
+* Run `agent-box doctor` on any platform to verify prerequisites in one second.
 
 ---
 

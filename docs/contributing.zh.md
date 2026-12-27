@@ -92,20 +92,20 @@ fn t_col_003_marks_reparented_process_as_orphan() {
 
 ## 四、开发与测试环境标准
 
-本项目以 **原生 Linux（`x86_64` / `aarch64`）与 Windows + WSL2** 同等作为一等开发环境。
+本项目以 **原生 Linux（`x86_64` / `aarch64`）、Windows + WSL2 与原生 Windows（MSVC）** 同等作为一等开发环境。
 
 ### 1. 环境与测试运行矩阵
 
-| 环境类型 | 单元测试 (`cargo test`) | 真机 E2E (`systemd-run` / `cgroup2`) | 说明 |
+| 环境类型 | 单元测试 (`cargo test`) | 真机 E2E (`systemd-run` / Job Object) | 说明 |
 | :--- | :---: | :---: | :--- |
 | **原生 Linux**（Debian / Ubuntu / Fedora / Arch 等） | 支持 | 支持 | 需 `systemd` + 统一 `cgroup2` + 用户委托（`agent-box doctor` 无 `Fail`） |
 | **Windows + WSL2**（任意现代 Linux 发行版） | 支持 | 支持 | 需开启 `systemd=true` 且挂载 `cgroup2` |
-| **无 systemd 容器 / GitHub Actions `ubuntu-latest`** | 支持 | 不适用 | 全部 `T-<MOD>-*` 单元测试通过 `tempfile` 与依赖注入隔离，无宿主机内核副作用 |
-| **原生 Windows（PowerShell 直接跑 `cargo.exe`）** | 不支持 | 不支持 | 代码依赖 `std::os::unix` 与 POSIX `libc`；在 Windows 宿主机开发须统一通过 WSL2 内 Linux 工具链编译测试 |
+| **原生 Windows**（PowerShell / Windows Terminal） | 支持 | 支持 | 基于 Win32 Named Job Object (`windows-sys`)，`agent-box doctor` 无 `Fail` |
+| **无 systemd 容器 / GitHub Actions `ubuntu-latest` & `windows-latest`** | 支持 | 按平台支持 | 全部 `T-<MOD>-*` 单元测试通过 `tempfile` 与依赖注入隔离，Windows 额外覆盖真机 Job Object 测试 |
 
 ### 2. 基础工具链与 WSL2 协作约定
 
-1. **必需工具链**：Linux 原生 Rust `stable`（含 `rustfmt`、`clippy`）、C 链接器（`build-essential` / `gcc`）与 `git`。
+1. **必需工具链**：对应平台的 Rust `stable`（含 `rustfmt`、`clippy`）、C 链接器（Linux `build-essential` / Windows MSVC Build Tools）与 `git`。
 2. **WSL2 跨文件系统编译加速**：若仓库源码放在 Windows 分区（`/mnt/c/...`），建议在 WSL 内 `~/.cargo/config.toml` 将 `build.target-dir` 指向 Linux 原生 `ext4` 目录（例如 `/home/<user>/.cache/cargo-target`），避免 9P 桥接拖慢增量编译。
 3. **跨平台行尾约定**：仓库通过 [.gitattributes](../.gitattributes) 强制所有源码与文档使用 `LF` 行尾。
 

@@ -20,12 +20,11 @@ use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
 use crate::cli::format_bytes_human;
 use crate::collector::{
     CollectOptions, CollectorPaths, DEFAULT_GIT_TIMEOUT, PortBinding, ProcessInfo, SessionSnapshot,
-    SessionStatus, StatusSnapshot, collect_git_dirty_counts, collect_ports_for_pids,
-    collect_status_with_options,
+    SessionStatus, StatusSnapshot, collect_git_dirty_counts, collect_host_ports,
+    collect_host_status_with_options,
 };
-use crate::controller::{
-    KillOutcome, RealSignalSender, RealSystemctlRunner, kill_session_with, kill_single_pid_with,
-};
+use crate::controller::{KillOutcome, kill_host_session, kill_host_single_pid};
+use crate::platform::SignalMode;
 
 const PORT_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const GIT_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
@@ -361,8 +360,10 @@ impl TuiApp {
                 } else {
                     self.pending_sigkill = Some(target.clone());
                     self.notice = format!(
-                        "Sent SIGTERM to pid {} — press `k` again to escalate to SIGKILL",
-                        target.1
+                        "Sent {} to pid {} — press `k` again to escalate to {}",
+                        SignalMode::Graceful.display_name(),
+                        target.1,
+                        SignalMode::Force.display_name()
                     );
                     AppAction::KillPid {
                         session_id: target.0,
@@ -674,7 +675,7 @@ pub fn render_ui(frame: &mut Frame<'_>, app: &TuiApp) {
 
     // 4. Footer Keybinding Bar
     let footer = Paragraph::new(
-        " Tab: Focus | ↑/↓: Select | k: Kill PID (2x SIGKILL) | c: Sweep Children | K: Teardown | r: Refresh Git | q: Quit",
+        " Tab: Focus | ↑/↓: Select | k: Kill PID (2x Force) | c: Sweep Children | K: Teardown | r: Refresh Git | q: Quit",
     )
     .style(Style::default().fg(Color::Gray));
     frame.render_widget(footer, chunks[3]);
@@ -734,15 +735,13 @@ pub fn run_tui(paths: &CollectorPaths, interval_ms: u64) -> io::Result<()> {
         cached_git: Some(&cached_git),
     };
     let initial_snap =
-        collect_status_with_options(paths, &initial_opts).unwrap_or(StatusSnapshot {
+        collect_host_status_with_options(paths, &initial_opts).unwrap_or(StatusSnapshot {
             schema_version: 2,
             timestamp: String::new(),
             sessions: Vec::new(),
         });
     let mut app = TuiApp::new(initial_snap);
 
-    let systemctl = RealSystemctlRunner;
-    let signaler = RealSignalSender;
     let mut last_tick = Instant::now() - tick_rate;
 
     loop {
@@ -755,7 +754,7 @@ pub fn run_tui(paths: &CollectorPaths, interval_ms: u64) -> io::Result<()> {
         }
 
         if last_tick.elapsed() >= tick_rate {
-            // Fast cgroup + proc refresh (ports rate-limited, git always from async cache)
+            // Fast cgroup/Job + proc refresh (ports rate-limited, git always from async cache)
             let need_ports = last_port_scan.elapsed() >= PORT_REFRESH_INTERVAL;
             let opts = CollectOptions {
                 include_ports: false,
@@ -764,14 +763,14 @@ pub fn run_tui(paths: &CollectorPaths, interval_ms: u64) -> io::Result<()> {
                 cached_ports: Some(&cached_ports),
                 cached_git: Some(&cached_git),
             };
-            if let Ok(mut snap) = collect_status_with_options(paths, &opts) {
+            if let Ok(mut snap) = collect_host_status_with_options(paths, &opts) {
                 if need_ports {
                     let all_pids: HashSet<u32> = snap
                         .sessions
                         .iter()
                         .flat_map(|s| s.processes.iter().map(|p| p.pid))
                         .collect();
-                    cached_ports = collect_ports_for_pids(&paths.proc_root, &all_pids);
+                    cached_ports = collect_host_ports(&paths.proc_root, &all_pids);
                     last_port_scan = Instant::now();
                     for s in &mut snap.sessions {
                         let mut session_ports = Vec::new();
@@ -817,10 +816,13 @@ pub fn run_tui(paths: &CollectorPaths, interval_ms: u64) -> io::Result<()> {
                     pid,
                     force,
                 } => {
-                    match kill_single_pid_with(&session_id, pid, force, paths, &signaler) {
-                        Ok(KillOutcome::PidSignaled { pid, signal }) => {
-                            if signal == libc::SIGKILL {
-                                app.set_notice(format!("Sent SIGKILL to pid {pid}"));
+                    match kill_host_single_pid(&session_id, pid, force, paths) {
+                        Ok(KillOutcome::PidSignaled { pid, mode }) => {
+                            if mode == SignalMode::Force {
+                                app.set_notice(format!(
+                                    "Sent {} to pid {pid}",
+                                    mode.display_name()
+                                ));
                             }
                         }
                         Ok(_) => {}
@@ -829,8 +831,7 @@ pub fn run_tui(paths: &CollectorPaths, interval_ms: u64) -> io::Result<()> {
                     last_tick = Instant::now() - tick_rate;
                 }
                 AppAction::SweepChildren { session_id } => {
-                    match kill_session_with(&session_id, true, false, paths, &systemctl, &signaler)
-                    {
+                    match kill_host_session(&session_id, true, false, paths) {
                         Ok(KillOutcome::ChildrenSwept { signaled_pids, .. }) => {
                             app.set_notice(format!(
                                 "Swept {} child process(es) in `{session_id}`",
@@ -843,8 +844,7 @@ pub fn run_tui(paths: &CollectorPaths, interval_ms: u64) -> io::Result<()> {
                     last_tick = Instant::now() - tick_rate;
                 }
                 AppAction::FullTeardown { session_id } => {
-                    match kill_session_with(&session_id, false, false, paths, &systemctl, &signaler)
-                    {
+                    match kill_host_session(&session_id, false, false, paths) {
                         Ok(KillOutcome::FullTeardown { unit }) => {
                             app.set_notice(format!("Stopped `{unit}`"));
                         }

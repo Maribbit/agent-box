@@ -395,6 +395,162 @@ pub fn evaluate_environment(env: &HostEnvironment) -> DoctorReport {
     DoctorReport { overall_ok, checks }
 }
 
+/// Snapshot of Windows host environment signals evaluated by `doctor`.
+#[derive(Debug, Clone)]
+pub struct WindowsHostEnvironment {
+    /// `(major, minor, build)` reported by `RtlGetVersion`.
+    pub os_version: Option<(u32, u32, u32)>,
+    pub job_object_api: Result<(), String>,
+    pub total_phys_bytes: Option<u64>,
+    pub avail_phys_bytes: Option<u64>,
+    pub console_vt_ok: bool,
+    pub runtime_dir_writable: Result<String, String>,
+    pub logical_cpus: u32,
+}
+
+/// Evaluates a probed `WindowsHostEnvironment` into structured checks and remediations.
+pub fn evaluate_windows_environment(env: &WindowsHostEnvironment) -> DoctorReport {
+    let mut checks = Vec::with_capacity(5);
+
+    // 1. windows_version (nested Job Objects require Windows 8 / NT 6.2+)
+    let version_check = match env.os_version {
+        Some((major, minor, build)) if (major, minor) >= (6, 2) => DiagnosticCheck {
+            id: "windows_version",
+            title: "Windows version & nested Job support",
+            status: CheckStatus::Pass,
+            detail: format!(
+                "Windows NT {major}.{minor}.{build} ({} logical CPUs)",
+                env.logical_cpus
+            ),
+            remediation: None,
+        },
+        Some((major, minor, build)) => DiagnosticCheck {
+            id: "windows_version",
+            title: "Windows version & nested Job support",
+            status: CheckStatus::Fail,
+            detail: format!("Windows NT {major}.{minor}.{build} is older than NT 6.2 (Windows 8)"),
+            remediation: Some(
+                "Upgrade to Windows 8 / 10 / 11 for nested Job Object support.".to_string(),
+            ),
+        },
+        None => DiagnosticCheck {
+            id: "windows_version",
+            title: "Windows version & nested Job support",
+            status: CheckStatus::Warn,
+            detail: "could not determine Windows NT version".to_string(),
+            remediation: None,
+        },
+    };
+    checks.push(version_check);
+
+    // 2. job_object_api
+    let job_check = match &env.job_object_api {
+        Ok(()) => DiagnosticCheck {
+            id: "job_object_api",
+            title: "Windows Job Object API",
+            status: CheckStatus::Pass,
+            detail: "CreateJobObjectW / SetInformationJobObject / IOCP ready".to_string(),
+            remediation: None,
+        },
+        Err(err) => DiagnosticCheck {
+            id: "job_object_api",
+            title: "Windows Job Object API",
+            status: CheckStatus::Fail,
+            detail: err.clone(),
+            remediation: Some(
+                "Ensure your user account can create Named Job Objects (`Local\\agent-box-*`) and is not blocked by endpoint security policy."
+                    .to_string(),
+            ),
+        },
+    };
+    checks.push(job_check);
+
+    // 3. host_memory
+    let mem_check = match (env.total_phys_bytes, env.avail_phys_bytes) {
+        (Some(total), Some(avail)) => DiagnosticCheck {
+            id: "host_memory",
+            title: "Host physical memory",
+            status: CheckStatus::Pass,
+            detail: format!(
+                "{:.1} GiB total, {:.1} GiB available",
+                total as f64 / (1024.0 * 1024.0 * 1024.0),
+                avail as f64 / (1024.0 * 1024.0 * 1024.0),
+            ),
+            remediation: None,
+        },
+        _ => DiagnosticCheck {
+            id: "host_memory",
+            title: "Host physical memory",
+            status: CheckStatus::Warn,
+            detail: "GlobalMemoryStatusEx unavailable".to_string(),
+            remediation: None,
+        },
+    };
+    checks.push(mem_check);
+
+    // 4. console_vt
+    let vt_check = if env.console_vt_ok {
+        DiagnosticCheck {
+            id: "console_vt",
+            title: "Console VT support",
+            status: CheckStatus::Pass,
+            detail: "VT processing available (or output redirected)".to_string(),
+            remediation: None,
+        }
+    } else {
+        DiagnosticCheck {
+            id: "console_vt",
+            title: "Console VT support",
+            status: CheckStatus::Warn,
+            detail: "interactive console does not support VT sequences".to_string(),
+            remediation: Some(
+                "Use Windows Terminal or modern PowerShell for best `agent-box top` rendering."
+                    .to_string(),
+            ),
+        }
+    };
+    checks.push(vt_check);
+
+    // 5. runtime_dir
+    let rt_check = match &env.runtime_dir_writable {
+        Ok(dir) => DiagnosticCheck {
+            id: "runtime_dir",
+            title: "Runtime metadata directory",
+            status: CheckStatus::Pass,
+            detail: format!("writable: {dir}"),
+            remediation: None,
+        },
+        Err(err) => DiagnosticCheck {
+            id: "runtime_dir",
+            title: "Runtime metadata directory",
+            status: CheckStatus::Fail,
+            detail: err.clone(),
+            remediation: Some(
+                "Check write permissions for `%LOCALAPPDATA%\\agent-box\\run` or `%TEMP%\\agent-box`."
+                    .to_string(),
+            ),
+        },
+    };
+    checks.push(rt_check);
+
+    let overall_ok = !checks.iter().any(|c| c.status == CheckStatus::Fail);
+    DoctorReport { overall_ok, checks }
+}
+
+/// Probes and evaluates host environment prerequisites for the active OS.
+pub fn probe_and_evaluate_host() -> DoctorReport {
+    #[cfg(target_os = "windows")]
+    {
+        let env = crate::platform::windows::probe_windows_host_environment();
+        evaluate_windows_environment(&env)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let env = probe_host_environment();
+        evaluate_environment(&env)
+    }
+}
+
 /// Renders a human-readable diagnostic report.
 pub fn render_doctor_report(report: &DoctorReport) -> String {
     let mut out = String::new();
@@ -551,6 +707,71 @@ mod tests {
                 .as_deref()
                 .unwrap_or("")
                 .contains("wsl.conf")
+        );
+    }
+
+    fn healthy_windows_env() -> WindowsHostEnvironment {
+        WindowsHostEnvironment {
+            os_version: Some((10, 0, 26100)),
+            job_object_api: Ok(()),
+            total_phys_bytes: Some(32 * 1024 * 1024 * 1024),
+            avail_phys_bytes: Some(16 * 1024 * 1024 * 1024),
+            console_vt_ok: true,
+            runtime_dir_writable: Ok("C:\\Users\\dev\\AppData\\Local\\agent-box\\run".to_string()),
+            logical_cpus: 16,
+        }
+    }
+
+    /// Spec: T-DOC-005
+    #[test]
+    fn t_doc_005_windows_healthy_host_passes_all_checks() {
+        let report = evaluate_windows_environment(&healthy_windows_env());
+        assert!(report.overall_ok);
+        assert_eq!(report.checks.len(), 5);
+        assert!(report.checks.iter().all(|c| c.status == CheckStatus::Pass));
+    }
+
+    /// Spec: T-DOC-006
+    #[test]
+    fn t_doc_006_windows_job_api_failure_and_vt_warning() {
+        // Case A: old Windows + Job API failure -> Fail
+        let mut failing = healthy_windows_env();
+        failing.os_version = Some((6, 1, 7601));
+        failing.job_object_api = Err("access denied".to_string());
+        let report_a = evaluate_windows_environment(&failing);
+        assert!(!report_a.overall_ok);
+        assert_eq!(
+            report_a
+                .checks
+                .iter()
+                .find(|c| c.id == "windows_version")
+                .unwrap()
+                .status,
+            CheckStatus::Fail
+        );
+        assert_eq!(
+            report_a
+                .checks
+                .iter()
+                .find(|c| c.id == "job_object_api")
+                .unwrap()
+                .status,
+            CheckStatus::Fail
+        );
+
+        // Case B: only VT unavailable -> Warn, still overall_ok
+        let mut warn_only = healthy_windows_env();
+        warn_only.console_vt_ok = false;
+        let report_b = evaluate_windows_environment(&warn_only);
+        assert!(report_b.overall_ok);
+        assert_eq!(
+            report_b
+                .checks
+                .iter()
+                .find(|c| c.id == "console_vt")
+                .unwrap()
+                .status,
+            CheckStatus::Warn
         );
     }
 }

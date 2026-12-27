@@ -6,12 +6,12 @@
 
 ## 1. 项目定位、生态差异与设计原则
 
-**项目定位**：面向 Linux / WSL2 环境的 **CLI / TUI Coding Agent 会话级资源护栏与任务管理器**（`agent-box`）。
+**项目定位**：面向 **Linux / WSL2 与原生 Windows** 环境的 **CLI / TUI 前台进程树资源护栏与任务管理器**（`agent-box`，首要服务于 CLI Coding Agent，同时适用于任意前台进程树，如构建测试、本地 dev server 或终端工作区）。
 
 核心解决两个痛点：
 
-1. **防内存溢出与宿主机雪崩（资源护栏）**：在内存受限的 WSL2（或开发机）中，为每个 Agent 会话施加内核级内存、Swap、进程数与 CPU 护栏，防止单个失控任务（如失控的测试、构建或内存泄漏）拖死整个虚拟机或连带干掉编辑器后端。
-2. **影响面透明化与分级清场（会话运维）**：实时看清每个会话派生了哪些子进程/孤儿进程、占用了哪些端口、所在工作区有哪些 Git 改动，并支持按需点杀、仅清理子进程（保住主对话）或一键连根清场。
+1. **防内存溢出与宿主机雪崩（资源护栏）**：在内存受限的 WSL2、Linux 或 Windows 开发机中，为每个会话施加内核级内存、Swap/Commit、进程数与 CPU 护栏，防止单个失控任务（如失控的测试、构建或内存泄漏）拖死整台宿主机或连带干掉编辑器后端。
+2. **影响面透明化与分级清场（会话运维）**：实时看清每个会话派生了哪些子进程/孤儿进程、占用了哪些端口、所在工作区有哪些 Git 改动，支持按需点杀、仅清理子进程（保住主对话），并在**主进程退出时两端统一自动整组连带清理**。
 
 ### 1.1 与周边生态的差异化定位
 
@@ -23,11 +23,12 @@
 
 ### 1.2 核心设计原则
 
-* **内核即真相**：不依赖 Agent 内部日志或应用层封装，所有进程、内存（区分匿名工作集与页缓存）、压力指标（PSI）和端口数据直接从 Linux 内核（`cgroups v2` 与 `/proc`）实时采集，不可被 Agent 篡改或绕过。
-* **完全 Agent 无关**：只关心“进程组与工作目录”，无论里面跑的是 Claude Code、Codex、OpenCode、Gemini CLI 还是普通 Shell 脚本，统一纳管。
+* **内核即真相**：不依赖 Agent 内部日志或应用层封装，所有进程、内存（Linux 区分匿名工作集与页缓存，Windows 读取 `PrivateUsage` 私有提交内存）、压力指标（Linux PSI）和端口数据直接从操作系统内核（Linux `cgroups v2`/`/proc` 或 Windows Job Object/Win32 API）实时采集，不可被子进程篡改或绕过。
+* **完全进程无关**：只关心“进程树与工作目录”，无论里面跑的是 Claude Code、Codex、OpenCode、Gemini CLI、构建/测试命令还是普通 Shell，只要符合前台生命周期与进程树模型即可统一纳管。
 * **无状态底座 + 标准化 JSON 契约**：底层为单文件原生二进制（Rust），对外输出带版本号的稳定 JSON；内置 TUI 满足日常运维，未来可无缝对接 VS Code 插件或外部终端面板。
-* **Linux / WSL2 优先 + 环境自检**：吃透 `systemd-run --user`、`cgroups v2` 和 `/proc` 的零开销优势，内置 `doctor` 命令抹平不同发行版与 WSL2 环境的配置门槛。
-* **零摩擦日常接入**：通过全局配置文件提供默认护栏与自动会话命名，配合 Shell alias（如 `alias claude='agent-box run -- claude'`）做到无感接管。
+* **跨平台原生内核优先 + 统一语义**：通过 `src/platform/` 抽象层直接对接 Linux/WSL2（`systemd-run --user` + `cgroups v2` + `/proc`）与原生 Windows（命名 Job Object + `KILL_ON_JOB_CLOSE` + Win32 API），并为未来 macOS 降级后端预留扩展点；内置 `doctor` 命令抹平各平台环境配置门槛。
+* **统一退出清场与防嵌套逃逸**：主进程运行期间孤儿进程可见且可单独清场；主进程退出时两端统一自动清理整个会话树；通过环境变量 + 内核级嵌套检测默认执行 `passthrough` 透传，杜绝递归套娃与 Linux 平级 scope 逃逸。
+* **零摩擦日常接入**：通过全局配置文件提供默认护栏与自动会话命名，配合 Shell alias / PowerShell 函数做到无感接管。
 
 ---
 
@@ -37,8 +38,8 @@
 
 | 架构层级 | 核心组件 | 职责说明 |
 | :--- | :--- | :--- |
-| **1. OS 内核层**<br>*(Enforcement)* | `systemd-run --user`<br>`cgroups v2` / `/proc` / `PSI` | 提供硬隔离边界（`MemoryMax`、`MemorySwapMax`、`OOMPolicy`、`TasksMax`、`CPUQuota`）与可信的进程树、内存细分（`anon`/`file`）、压力指标与网络端口数据源。 |
-| **2. 核心引擎层**<br>*(Core Engine)* | **Config**（配置与命名）<br>**Doctor**（环境自检）<br>**Launcher**（启动器与终端保护）<br>**Collector**（采集器与元数据 GC）<br>**Controller**（分级控制器） | 加载默认策略与自动命名；校验 cgroup v2 委托状态；封装瞬态 scope 启动与 TTY 状态恢复；低开销读取内核虚拟文件系统并组装快照；执行点杀、仅清子进程或整组清场。 |
+| **1. OS 内核层**<br>*(Enforcement)* | **Linux/WSL2**: `systemd-run --user` / `cgroups v2` / `/proc` / `PSI`<br>**Windows**: Named Job Object (`Local\agent-box-<id>`) / IOCP / Win32 API | 提供硬隔离边界（内存上限、Swap/Commit、OOM 策略、进程/任务上限、CPU 配额、退出自动清场 `KILL_ON_JOB_CLOSE`）与可信的进程树、内存、压力与监听端口数据源。 |
+| **2. 核心引擎层**<br>*(Core Engine)* | **Platform**（`src/platform/` 平台适配层，预留 macOS 扩展位）<br>**Config**（配置、策略与命名）<br>**Doctor**（环境自检）<br>**Launcher**（启动器、防嵌套、TTY/Console 保护与退出清场）<br>**Collector**（采集器与元数据 GC）<br>**Controller**（分级控制器） | 屏蔽 OS 差异；加载默认策略与自动命名；校验平台前置条件；封装会话边界启动、防嵌套透传/拒绝、终端状态恢复与主进程退出连带清理；低开销读取内核态并组装快照；执行点杀、仅清子进程或整组清场。 |
 | **3. 交互与接口层**<br>*(Presentation)* | **CLI** (`doctor`/`run`/`status`/`kill`)<br>**内置 TUI** (`top`)<br>**JSON API** (`status --json`) | 面向用户的命令行入口、实时交互式任务管理器，以及供外部编辑器/插件消费的标准化数据契约。 |
 
 ---
@@ -63,8 +64,9 @@
 
 #### 3.2.1 命名与默认配置（Config）
 
-* 读取 `~/.config/agent-box/config.toml` 获取默认护栏参数（命令行显式参数优先级高于配置文件）。
-* 未传 `--name` 时自动生成可读会话名：`<cwd_basename>-<4位短随机/递增序号>`，映射为 `agent-box-<id>.scope`。
+* **配置文件路径**：Linux/WSL2 读取 `$XDG_CONFIG_HOME/agent-box/config.toml` 或 `~/.config/agent-box/config.toml`；Windows 读取 `%APPDATA%\agent-box\config.toml`（回退 `%USERPROFILE%\.config\agent-box\config.toml`）。命令行显式参数优先级高于配置文件。
+* 未传 `--name` 时自动生成可读会话名：`<cwd_basename>-<4位短随机/递增序号>`；Linux 映射为 `agent-box-<id>.scope`，Windows 映射为命名 Job Object `Local\agent-box-<id>`。
+* **嵌套与递归防护**：启动子进程时注入 `AGENT_BOX_SESSION=<id>` 与 `AGENT_BOX_DEPTH=<n>`，同时做不可伪造的内核级检测（Linux 检查 `/proc/self/cgroup` 是否位于 `agent-box-*.scope`，Windows 通过 `IsProcessInJob` 检查是否属于已有 `agent-box` Job）。默认 `nested_policy = "passthrough"`（直接透传执行命令，不再新建外层/平级 scope，兼容 alias 并在 Linux 杜绝平级护栏逃逸）；可选 `deny`（直接拒绝并返回错误）。
 * 推荐日常无感用法：
   ```bash
   alias claude='agent-box run -- claude'
@@ -82,18 +84,24 @@
 | **进程数上限** | `TasksMax` | 默认 `256` | 防止死循环 fork 炸弹耗尽系统 PID。 |
 | **CPU 配额** | `CPUQuota` | 可选（配置文件可设，如 `200%`） | 防止单个 Agent 死循环打满全部宿主机核心导致系统整体卡顿。 |
 
-#### 3.2.3 `systemd-run` 调用与交互式 TTY 保护
+#### 3.2.3 启动调用、TTY/Console 保护与统一退出清场
 
-* 调用形态：`systemd-run --user --scope --unit=agent-box-<id>.scope --quiet [--expand-environment=no] -p ... -- <cmd...>`。
-  * 在 systemd >= 256 上显式附加 `--expand-environment=no`，避免命令行中的 `$VAR` 被警告或意外展开。
-* **终端状态自动恢复**：交互式 TUI Agent 重度依赖 raw mode。Launcher 启动前若 stdin 为 TTY，先保存当前 `termios` 快照；在子进程正常退出、异常退出或被外部 `agent-box kill` 终止时（通过信号捕获与 Rust `Drop` 守卫）自动恢复 `termios`，防止终端无回显或排版错乱。
+* **Linux / WSL2**：
+  * 调用形态：`systemd-run --user --scope --unit=agent-box-<id>.scope --quiet [--expand-environment=no] -p ... -- <cmd...>`（systemd >= 256 显式附加 `--expand-environment=no`）。
+  * **终端状态恢复**：启动前若 stdin 为 TTY，保存 `termios` 快照并通过 Rust `Drop` 守卫自动恢复。
+  * **统一退出自动清场**：`child.wait()` 结束后（或守卫析构时）检查 scope 的 `cgroup.procs`；若仍存在残留孤儿进程，自动调用 `systemctl --user stop <unit>` 连根清理（正常无残留退出时零额外开销）。
+* **原生 Windows**：
+  * 创建命名 Job Object `Local\agent-box-<id>`，启用 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS`；可选配置 `JOBOBJECT_CPU_RATE_CONTROL_HARD_CAP`（将单核百分比按逻辑核数换算为 `1..=10000`）。
+  * 以 `CREATE_SUSPENDED` 创建目标进程 → `AssignProcessToJobObject` → 恢复主线程，确保任何首帧子进程都无法逃逸。
+  * 绑定 IOCP 监听 `JOB_OBJECT_MSG_JOB_MEMORY_LIMIT` / `JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT`，记录 `oom_kills` 并在 `oom_policy = "kill"` 时调用 `TerminateJobObject`。
+  * 通过 `ConsoleModeGuard`（`GetConsoleMode`/`SetConsoleMode`）与 `CtrlHandlerGuard`（`SetConsoleCtrlHandler`）保护交互式终端状态；主进程退出且句柄关闭时，内核原子级终止所有残余子进程/孤儿。
 
 #### 3.2.4 轻量元数据与防僵尸清理
 
-* 启动时在 `/run/user/$UID/agent-box/<id>.json`（tmpfs，重启自动清空）写入静态元数据：`id`、`unit`、`cmd`、`cwd`、`root_pid`、`created_at`、`warn_ratio`。
+* 启动时在运行态目录写入静态元数据（Linux：`/run/user/$UID/agent-box/<id>.json`；Windows：`%LOCALAPPDATA%\agent-box\run\<id>.json`）：`id`、`unit`、`cmd`、`cwd`、`root_pid`、`created_at`、`warn_ratio`，以及 Windows 指标所需的 `memory_max_bytes`、`tasks_max`、`oom_kills`（向后兼容默认值）。
 * **双保险回收**：
-  1. Launcher 等待子进程退出后主动删除对应元数据文件。
-  2. 若 Launcher 本身被强杀导致文件残留，Collector 扫描时以 `/sys/fs/cgroup/.../agent-box-*.scope` 目录是否真实存在为唯一真相，自动清理（GC）失效的元数据文件。
+  1. Launcher 等待子进程退出后先执行残留清理再主动删除对应元数据文件。
+  2. 若 Launcher 本身被强杀导致文件残留，Collector 扫描时以内核对象（Linux scope 目录 / Windows 可打开的命名 Job Object）是否真实存在为唯一真相，自动清理（GC）失效的元数据文件。
 
 ### 3.3 监控与采集模块（Collector）
 
@@ -251,18 +259,18 @@ warn_ratio = 0.75          # anon / memory_max 预警比例
 
 ### 4.3 构建与发布策略
 
-依赖栈全程保持纯 Rust 与基础 `libc`（无重型 C 动态库依赖），面向 Linux / WSL2 用户以**零依赖静态单二进制**为核心交付形态：
+依赖栈全程保持纯 Rust 与平台最小系统 API（Linux `libc`、Windows `windows-sys`，无重型 C 动态库依赖），面向 Linux / WSL2 与原生 Windows 用户以**零依赖静态/独立单二进制**为核心交付形态：
 
-1. **主分发渠道（GitHub Releases 静态二进制）**：
-   * 目标产物：`x86_64-unknown-linux-musl` 与 `aarch64-unknown-linux-musl`（静态链接 musl，彻底规避不同发行版之间的 glibc 版本不兼容问题），附带 `SHA256SUMS` 与一行 shell 安装脚本（安装至 `~/.local/bin/agent-box`）。
+1. **主分发渠道（GitHub Releases 单二进制包）**：
+   * 目标产物：`x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`（`.tar.gz` + `install.sh`）以及 `x86_64-pc-windows-msvc`（`.zip` + `install.ps1`），附带 `SHA256SUMS`。
 2. **Rust 生态渠道（`crates.io` + `cargo-binstall`）**：
-   * 支持 `cargo install agent-box` 源码安装，并配置 `[package.metadata.binstall]` 元数据，支持 `cargo binstall agent-box` 直接拉取预编译静态二进制。
+   * 支持 `cargo install agent-box` 源码安装，并配置 `[package.metadata.binstall]` 元数据，支持 `cargo binstall agent-box` 直接拉取预编译包。
 3. **自动化 CI / Release（GitHub Actions）**：
-   * PR / Push 门禁：在 `ubuntu-latest` 自动执行 `cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` 与 `./scripts/verify-docs.sh`（双语 Spec 与测试编号 1-to-1 校验）。
-   * Tag 发布：推送语义化版本标签（如 `v0.1.0`）自动交叉编译双架构 musl 静态包并发布 GitHub Release。
+   * PR / Push 门禁：并行在 `ubuntu-latest` 与 `windows-latest` 执行 `cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`；Linux 作业额外执行 `./scripts/verify-docs.sh`（双语 Spec 与测试编号 1-to-1 校验）。
+   * Tag 发布：推送语义化版本标签（如 `v0.1.0`）自动交叉编译 Linux 双架构 musl 包与 Windows MSVC 包并发布 GitHub Release。
 4. **后续扩展与明确非目标**：
-   * 后期按需补充 Homebrew Tap（Linuxbrew）、`.deb` 或 AUR 包；
-   * **不作为发布目标**：Docker 镜像（与免容器轻量管控宿主机进程的定位冲突）、原生 Windows `.exe`（程序运行在 WSL2 Linux 内核层）。
+   * 后期按需补充 macOS 降级后端、Homebrew Tap、`.deb` / `winget` 或 AUR 包；
+   * **不作为发布目标**：Docker 镜像（与免容器轻量管控宿主机进程的定位冲突）。
 
 ---
 

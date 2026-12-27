@@ -1,6 +1,7 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Command;
 
 use thiserror::Error;
@@ -8,7 +9,8 @@ use thiserror::Error;
 use crate::collector::{CollectorPaths, read_scope_pids};
 use crate::config::validate_session_name;
 use crate::launcher::SessionMetadata;
-use crate::paths::{UNIT_PREFIX, UNIT_SUFFIX, id_from_unit_name, unit_name_for_id};
+use crate::paths::{UNIT_PREFIX, UNIT_SUFFIX, WIN_JOB_PREFIX, id_from_unit_name, unit_name_for_id};
+use crate::platform::SignalMode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KillOutcome {
@@ -17,11 +19,11 @@ pub enum KillOutcome {
     },
     ChildrenSwept {
         signaled_pids: Vec<u32>,
-        signal: i32,
+        mode: SignalMode,
     },
     PidSignaled {
         pid: u32,
-        signal: i32,
+        mode: SignalMode,
     },
 }
 
@@ -57,8 +59,10 @@ pub trait SystemctlRunner {
     fn stop_unit(&self, unit: &str) -> Result<(), ControllerError>;
 }
 
+#[cfg(unix)]
 pub struct RealSystemctlRunner;
 
+#[cfg(unix)]
 impl SystemctlRunner for RealSystemctlRunner {
     fn stop_unit(&self, unit: &str) -> Result<(), ControllerError> {
         let output = Command::new("systemctl")
@@ -84,13 +88,16 @@ impl SystemctlRunner for RealSystemctlRunner {
 }
 
 pub trait SignalSender {
-    fn send_signal(&self, pid: u32, sig: i32) -> Result<(), ControllerError>;
+    fn send_signal(&self, pid: u32, mode: SignalMode) -> Result<(), ControllerError>;
 }
 
+#[cfg(unix)]
 pub struct RealSignalSender;
 
+#[cfg(unix)]
 impl SignalSender for RealSignalSender {
-    fn send_signal(&self, pid: u32, sig: i32) -> Result<(), ControllerError> {
+    fn send_signal(&self, pid: u32, mode: SignalMode) -> Result<(), ControllerError> {
+        let sig = mode.to_libc_signal();
         // SAFETY: `kill` with positive `pid` and standard POSIX signal number.
         let rc = unsafe { libc::kill(pid as libc::pid_t, sig) };
         if rc == 0 {
@@ -105,7 +112,33 @@ impl SignalSender for RealSignalSender {
     }
 }
 
-/// Normalizes either `<id>` or `agent-box-<id>.scope` into `(id, unit)`.
+#[cfg(target_os = "windows")]
+pub struct WindowsJobRunner;
+
+#[cfg(target_os = "windows")]
+impl SystemctlRunner for WindowsJobRunner {
+    fn stop_unit(&self, unit: &str) -> Result<(), ControllerError> {
+        crate::platform::windows::terminate_windows_job(unit).map_err(|detail| {
+            ControllerError::CommandFailed {
+                cmd: format!("TerminateJobObject({unit})"),
+                detail,
+            }
+        })
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub struct WindowsSignalSender;
+
+#[cfg(target_os = "windows")]
+impl SignalSender for WindowsSignalSender {
+    fn send_signal(&self, pid: u32, mode: SignalMode) -> Result<(), ControllerError> {
+        crate::platform::windows::signal_windows_pid(pid, mode)
+            .map_err(|source| ControllerError::SignalFailed { pid, source })
+    }
+}
+
+/// Normalizes `<id>`, `agent-box-<id>.scope`, or `Local\agent-box-<id>` into `(id, platform_unit)`.
 pub fn normalize_session_target(raw: &str) -> Result<(String, String), ControllerError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -113,7 +146,10 @@ pub fn normalize_session_target(raw: &str) -> Result<(String, String), Controlle
     }
     let id = if let Some(inner) = id_from_unit_name(trimmed) {
         inner
-    } else if trimmed.starts_with(UNIT_PREFIX) || trimmed.ends_with(UNIT_SUFFIX) {
+    } else if trimmed.starts_with(UNIT_PREFIX)
+        || trimmed.ends_with(UNIT_SUFFIX)
+        || trimmed.starts_with(WIN_JOB_PREFIX)
+    {
         return Err(ControllerError::InvalidTarget(raw.to_string()));
     } else {
         trimmed
@@ -123,7 +159,7 @@ pub fn normalize_session_target(raw: &str) -> Result<(String, String), Controlle
     Ok((id.to_string(), unit_name_for_id(id)))
 }
 
-/// Resolves `(id, unit)` and verifies the session exists in cgroupfs or runtime metadata.
+/// Resolves `(id, unit)` and verifies the session exists in OS state or runtime metadata.
 pub fn resolve_existing_session(
     raw: &str,
     paths: &CollectorPaths,
@@ -131,7 +167,11 @@ pub fn resolve_existing_session(
     let (id, unit) = normalize_session_target(raw)?;
     let scope_exists = paths.app_slice_dir.join(&unit).is_dir();
     let meta_exists = paths.runtime_dir.join(format!("{id}.json")).is_file();
-    if !scope_exists && !meta_exists {
+    #[cfg(target_os = "windows")]
+    let job_exists = crate::platform::windows::windows_job_exists(&unit);
+    #[cfg(not(target_os = "windows"))]
+    let job_exists = false;
+    if !scope_exists && !meta_exists && !job_exists {
         return Err(ControllerError::SessionNotFound(id));
     }
     Ok((id, unit))
@@ -181,13 +221,17 @@ pub fn kill_session_with(
         })?;
         let root_pid = read_root_pid(&paths.runtime_dir, &id);
         let child_pids = select_children_pids(&active_pids, root_pid, &id)?;
-        let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
+        let mode = if force {
+            SignalMode::Force
+        } else {
+            SignalMode::Graceful
+        };
         for &pid in &child_pids {
-            signaler.send_signal(pid, sig)?;
+            signaler.send_signal(pid, mode)?;
         }
         return Ok(KillOutcome::ChildrenSwept {
             signaled_pids: child_pids,
-            signal: sig,
+            mode,
         });
     }
 
@@ -230,9 +274,101 @@ pub fn kill_single_pid_with(
             session_id: id,
         });
     }
-    let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
-    signaler.send_signal(pid, sig)?;
-    Ok(KillOutcome::PidSignaled { pid, signal: sig })
+    let mode = if force {
+        SignalMode::Force
+    } else {
+        SignalMode::Graceful
+    };
+    signaler.send_signal(pid, mode)?;
+    Ok(KillOutcome::PidSignaled { pid, mode })
+}
+
+/// Executes full teardown or children-only sweep using the active OS backend.
+pub fn kill_host_session(
+    target: &str,
+    children_only: bool,
+    force: bool,
+    paths: &CollectorPaths,
+) -> Result<KillOutcome, ControllerError> {
+    #[cfg(target_os = "windows")]
+    {
+        let (id, unit) = resolve_existing_session(target, paths)?;
+        let runner = WindowsJobRunner;
+        let signaler = WindowsSignalSender;
+
+        if children_only {
+            let active_pids = crate::platform::windows::list_windows_job_pids(&unit)
+                .map_err(|_| ControllerError::SessionNotFound(id.clone()))?;
+            let root_pid = read_root_pid(&paths.runtime_dir, &id);
+            let child_pids = select_children_pids(&active_pids, root_pid, &id)?;
+            let mode = if force {
+                SignalMode::Force
+            } else {
+                SignalMode::Graceful
+            };
+            for &pid in &child_pids {
+                signaler.send_signal(pid, mode)?;
+            }
+            return Ok(KillOutcome::ChildrenSwept {
+                signaled_pids: child_pids,
+                mode,
+            });
+        }
+
+        runner.stop_unit(&unit)?;
+        let meta_path = paths.runtime_dir.join(format!("{id}.json"));
+        match fs::remove_file(&meta_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(ControllerError::Io {
+                    path: meta_path.display().to_string(),
+                    source,
+                });
+            }
+        }
+        Ok(KillOutcome::FullTeardown { unit })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let systemctl = RealSystemctlRunner;
+        let signaler = RealSignalSender;
+        kill_session_with(target, children_only, force, paths, &systemctl, &signaler)
+    }
+}
+
+/// Signals a single PID within a session using the active OS backend.
+pub fn kill_host_single_pid(
+    target: &str,
+    pid: u32,
+    force: bool,
+    paths: &CollectorPaths,
+) -> Result<KillOutcome, ControllerError> {
+    #[cfg(target_os = "windows")]
+    {
+        let (id, unit) = resolve_existing_session(target, paths)?;
+        let active_pids = crate::platform::windows::list_windows_job_pids(&unit)
+            .map_err(|_| ControllerError::SessionNotFound(id.clone()))?;
+        if !active_pids.contains(&pid) {
+            return Err(ControllerError::PidNotInSession {
+                pid,
+                session_id: id,
+            });
+        }
+        let mode = if force {
+            SignalMode::Force
+        } else {
+            SignalMode::Graceful
+        };
+        let signaler = WindowsSignalSender;
+        signaler.send_signal(pid, mode)?;
+        Ok(KillOutcome::PidSignaled { pid, mode })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let signaler = RealSignalSender;
+        kill_single_pid_with(target, pid, force, paths, &signaler)
+    }
 }
 
 #[cfg(test)]
@@ -255,12 +391,12 @@ mod tests {
 
     #[derive(Default)]
     struct MockSignaler {
-        sent: RefCell<Vec<(u32, i32)>>,
+        sent: RefCell<Vec<(u32, SignalMode)>>,
     }
 
     impl SignalSender for MockSignaler {
-        fn send_signal(&self, pid: u32, sig: i32) -> Result<(), ControllerError> {
-            self.sent.borrow_mut().push((pid, sig));
+        fn send_signal(&self, pid: u32, mode: SignalMode) -> Result<(), ControllerError> {
+            self.sent.borrow_mut().push((pid, mode));
             Ok(())
         }
     }
@@ -274,10 +410,15 @@ mod tests {
         let app_slice_dir = tmp.path().join("cgroup");
         let runtime_dir = tmp.path().join("runtime");
         let unit = unit_name_for_id(id);
-        fs::create_dir_all(app_slice_dir.join(&unit)).unwrap();
+        let scope_dir = if cfg!(target_os = "windows") {
+            app_slice_dir.join(format!("agent-box-{id}.scope"))
+        } else {
+            app_slice_dir.join(&unit)
+        };
+        fs::create_dir_all(&scope_dir).unwrap();
         fs::create_dir_all(&runtime_dir).unwrap();
         fs::write(
-            app_slice_dir.join(&unit).join("cgroup.procs"),
+            scope_dir.join("cgroup.procs"),
             procs
                 .iter()
                 .map(|p| p.to_string())
@@ -294,6 +435,9 @@ mod tests {
             root_pid,
             created_at: "2026-12-06T18:00:00+08:00".to_string(),
             warn_ratio: 0.75,
+            memory_max_bytes: None,
+            tasks_max: None,
+            oom_kills: 0,
         };
         fs::write(
             runtime_dir.join(format!("{id}.json")),
@@ -315,14 +459,9 @@ mod tests {
 
         let (id1, unit1) = resolve_existing_session("api-1234", &paths).unwrap();
         let (id2, unit2) = resolve_existing_session("agent-box-api-1234.scope", &paths).unwrap();
-        assert_eq!(
-            (id1, unit1),
-            ("api-1234".into(), "agent-box-api-1234.scope".into())
-        );
-        assert_eq!(
-            (id2, unit2),
-            ("api-1234".into(), "agent-box-api-1234.scope".into())
-        );
+        let expected_unit = unit_name_for_id("api-1234");
+        assert_eq!((id1, unit1), ("api-1234".into(), expected_unit.clone()));
+        assert_eq!((id2, unit2), ("api-1234".into(), expected_unit));
 
         assert!(matches!(
             resolve_existing_session("missing", &paths),
@@ -334,6 +473,20 @@ mod tests {
     #[test]
     fn t_ctl_002_children_only_pid_filtering_and_signals() {
         let (_tmp, paths) = make_paths_with_session("api-1234", &[100, 101, 102], 100);
+        // Ensure fake cgroup scope dir exists under the platform unit name on Windows mocks.
+        let unit = unit_name_for_id("api-1234");
+        if cfg!(target_os = "windows") {
+            let win_mock = paths.app_slice_dir.join(&unit);
+            // Note: paths containing `\` create nested dirs on Windows; copy cgroup.procs there.
+            let _ = fs::create_dir_all(&win_mock);
+            let _ = fs::copy(
+                paths
+                    .app_slice_dir
+                    .join("agent-box-api-1234.scope")
+                    .join("cgroup.procs"),
+                win_mock.join("cgroup.procs"),
+            );
+        }
         let systemctl = MockSystemctl::default();
 
         let sig_term = MockSignaler::default();
@@ -343,12 +496,12 @@ mod tests {
             out_term,
             KillOutcome::ChildrenSwept {
                 signaled_pids: vec![101, 102],
-                signal: libc::SIGTERM,
+                mode: SignalMode::Graceful,
             }
         );
         assert_eq!(
             &*sig_term.sent.borrow(),
-            &[(101, libc::SIGTERM), (102, libc::SIGTERM)]
+            &[(101, SignalMode::Graceful), (102, SignalMode::Graceful)]
         );
         assert!(paths.runtime_dir.join("api-1234.json").exists());
 
@@ -359,12 +512,12 @@ mod tests {
             out_kill,
             KillOutcome::ChildrenSwept {
                 signaled_pids: vec![101, 102],
-                signal: libc::SIGKILL,
+                mode: SignalMode::Force,
             }
         );
         assert_eq!(
             &*sig_kill.sent.borrow(),
-            &[(101, libc::SIGKILL), (102, libc::SIGKILL)]
+            &[(101, SignalMode::Force), (102, SignalMode::Force)]
         );
     }
 
@@ -374,16 +527,17 @@ mod tests {
         let (_tmp, paths) = make_paths_with_session("api-1234", &[100, 101], 100);
         let systemctl = MockSystemctl::default();
         let signaler = MockSignaler::default();
+        let expected_unit = unit_name_for_id("api-1234");
 
         let outcome =
             kill_session_with("api-1234", false, false, &paths, &systemctl, &signaler).unwrap();
         assert_eq!(
             outcome,
             KillOutcome::FullTeardown {
-                unit: "agent-box-api-1234.scope".to_string()
+                unit: expected_unit.clone()
             }
         );
-        assert_eq!(&*systemctl.stopped.borrow(), &["agent-box-api-1234.scope"]);
+        assert_eq!(&*systemctl.stopped.borrow(), &[expected_unit]);
         assert!(!paths.runtime_dir.join("api-1234.json").exists());
     }
 
@@ -391,6 +545,18 @@ mod tests {
     #[test]
     fn t_ctl_004_single_pid_membership_guard_and_signal_escalation() {
         let (_tmp, paths) = make_paths_with_session("api-1234", &[100, 101], 100);
+        let unit = unit_name_for_id("api-1234");
+        if cfg!(target_os = "windows") {
+            let win_mock = paths.app_slice_dir.join(&unit);
+            let _ = fs::create_dir_all(&win_mock);
+            let _ = fs::copy(
+                paths
+                    .app_slice_dir
+                    .join("agent-box-api-1234.scope")
+                    .join("cgroup.procs"),
+                win_mock.join("cgroup.procs"),
+            );
+        }
 
         let sig_term = MockSignaler::default();
         let out_term = kill_single_pid_with("api-1234", 101, false, &paths, &sig_term).unwrap();
@@ -398,10 +564,10 @@ mod tests {
             out_term,
             KillOutcome::PidSignaled {
                 pid: 101,
-                signal: libc::SIGTERM,
+                mode: SignalMode::Graceful,
             }
         );
-        assert_eq!(&*sig_term.sent.borrow(), &[(101, libc::SIGTERM)]);
+        assert_eq!(&*sig_term.sent.borrow(), &[(101, SignalMode::Graceful)]);
 
         let sig_kill = MockSignaler::default();
         let out_kill = kill_single_pid_with("api-1234", 101, true, &paths, &sig_kill).unwrap();
@@ -409,15 +575,38 @@ mod tests {
             out_kill,
             KillOutcome::PidSignaled {
                 pid: 101,
-                signal: libc::SIGKILL,
+                mode: SignalMode::Force,
             }
         );
-        assert_eq!(&*sig_kill.sent.borrow(), &[(101, libc::SIGKILL)]);
+        assert_eq!(&*sig_kill.sent.borrow(), &[(101, SignalMode::Force)]);
 
         let err = kill_single_pid_with("api-1234", 999, false, &paths, &sig_kill).unwrap_err();
         assert!(matches!(
             err,
             ControllerError::PidNotInSession { pid: 999, .. }
         ));
+    }
+
+    /// Spec: T-CTL-005
+    #[test]
+    fn t_ctl_005_cross_platform_target_normalization_and_signal_modes() {
+        let expected = unit_name_for_id("api-1");
+        assert_eq!(
+            normalize_session_target("api-1").unwrap(),
+            ("api-1".to_string(), expected.clone())
+        );
+        assert_eq!(
+            normalize_session_target("agent-box-api-1.scope").unwrap(),
+            ("api-1".to_string(), expected.clone())
+        );
+        assert_eq!(
+            normalize_session_target("Local\\agent-box-api-1").unwrap(),
+            ("api-1".to_string(), expected)
+        );
+        assert!(normalize_session_target("").is_err());
+        assert!(normalize_session_target("agent-box-.scope").is_err());
+        assert!(normalize_session_target("Local\\agent-box-").is_err());
+        assert!(!SignalMode::Graceful.display_name().is_empty());
+        assert!(!SignalMode::Force.display_name().is_empty());
     }
 }

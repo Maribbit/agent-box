@@ -13,7 +13,8 @@ use thiserror::Error;
 use crate::config::DEFAULT_WARN_RATIO;
 use crate::launcher::SessionMetadata;
 use crate::paths::{
-    default_app_slice_dir, default_runtime_dir, id_from_unit_name, now_rfc3339, unit_name_for_id,
+    default_app_slice_dir, default_runtime_dir, id_from_unit_name, linux_scope_unit_for_id,
+    now_rfc3339,
 };
 
 pub const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -282,7 +283,17 @@ pub fn read_scope_pids(scope_dir: &Path) -> io::Result<Vec<u32>> {
 }
 
 fn is_transient_proc_error(err: &io::Error) -> bool {
-    matches!(err.kind(), io::ErrorKind::NotFound) || err.raw_os_error() == Some(libc::ESRCH)
+    if matches!(err.kind(), io::ErrorKind::NotFound) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        err.raw_os_error() == Some(libc::ESRCH)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
 
 fn read_process_info(
@@ -343,7 +354,7 @@ fn load_and_gc_metadata(
         let Ok(meta) = serde_json::from_str::<SessionMetadata>(&content) else {
             // Best-effort check: if stem corresponds to missing scope, GC even if JSON was corrupted.
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                let candidate_unit = unit_name_for_id(stem);
+                let candidate_unit = linux_scope_unit_for_id(stem);
                 if !active_units.contains(&candidate_unit) {
                     let _ = fs::remove_file(&path);
                 }
@@ -603,6 +614,78 @@ pub fn collect_git_dirty_counts(
     results
 }
 
+/// Raw listener row produced by Windows `GetExtendedTcpTable`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsTcpListenerRow {
+    pub port: u16,
+    pub proto: String,
+    pub addr: String,
+    pub pid: u32,
+}
+
+/// Filters, sorts, and deduplicates raw Windows TCP/TCPv6 listener rows against `target_pids`.
+pub fn parse_windows_tcp_listeners(
+    rows: &[WindowsTcpListenerRow],
+    target_pids: &HashSet<u32>,
+) -> HashMap<u32, Vec<PortBinding>> {
+    let mut result: HashMap<u32, Vec<PortBinding>> = HashMap::new();
+    for row in rows {
+        if !target_pids.contains(&row.pid) {
+            continue;
+        }
+        result.entry(row.pid).or_default().push(PortBinding {
+            port: row.port,
+            proto: row.proto.clone(),
+            addr: row.addr.clone(),
+            pid: row.pid,
+        });
+    }
+    for bindings in result.values_mut() {
+        bindings.sort_by(|a, b| {
+            a.port
+                .cmp(&b.port)
+                .then_with(|| a.proto.cmp(&b.proto))
+                .then_with(|| a.addr.cmp(&b.addr))
+                .then_with(|| a.pid.cmp(&b.pid))
+        });
+        bindings.dedup();
+    }
+    result
+}
+
+/// Dispatches port collection to the active OS backend.
+pub fn collect_host_ports(proc_root: &Path, pids: &HashSet<u32>) -> HashMap<u32, Vec<PortBinding>> {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = proc_root;
+        crate::platform::windows::collect_windows_ports(pids)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        collect_ports_for_pids(proc_root, pids)
+    }
+}
+
+/// Collects a full `StatusSnapshot` using the active OS backend.
+pub fn collect_host_status(paths: &CollectorPaths) -> Result<StatusSnapshot, CollectorError> {
+    collect_host_status_with_options(paths, &CollectOptions::default())
+}
+
+/// Collects a `StatusSnapshot` with configurable options using the active OS backend.
+pub fn collect_host_status_with_options(
+    paths: &CollectorPaths,
+    options: &CollectOptions<'_>,
+) -> Result<StatusSnapshot, CollectorError> {
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::windows::collect_windows_sessions(paths, options)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        collect_status_with_options(paths, options)
+    }
+}
+
 /// Collects a full `StatusSnapshot` with default Phase 2 options (ports + deduplicated Git status).
 pub fn collect_status(paths: &CollectorPaths) -> Result<StatusSnapshot, CollectorError> {
     collect_status_with_options(paths, &CollectOptions::default())
@@ -811,7 +894,7 @@ mod tests {
         }
 
         fn add_scope(&self, f: ScopeFixture<'_>) {
-            let unit = unit_name_for_id(f.id);
+            let unit = linux_scope_unit_for_id(f.id);
             let dir = self.paths.app_slice_dir.join(unit);
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("memory.current"), format!("{}\n", f.anon + f.file)).unwrap();
@@ -868,12 +951,15 @@ mod tests {
         fn add_meta(&self, id: &str, root_pid: u32, created_at: &str) {
             let meta = SessionMetadata {
                 id: id.to_string(),
-                unit: unit_name_for_id(id),
+                unit: linux_scope_unit_for_id(id),
                 cwd: "/tmp/proj".to_string(),
                 cmd: "claude".to_string(),
                 root_pid,
                 created_at: created_at.to_string(),
                 warn_ratio: 0.75,
+                memory_max_bytes: None,
+                tasks_max: None,
+                oom_kills: 0,
             };
             fs::write(
                 self.paths.runtime_dir.join(format!("{id}.json")),
@@ -1057,6 +1143,7 @@ mod tests {
     }
 
     /// Spec: T-COL-007
+    #[cfg(unix)]
     #[test]
     fn t_col_007_proc_net_tcp_listen_parsing_and_pid_fd_binding() {
         use std::os::unix::fs::symlink;
@@ -1201,5 +1288,148 @@ mod tests {
         assert_eq!(map.get(&clean_str).copied(), Some(Some(0)));
         assert_eq!(map.get(&dirty_str).copied(), Some(Some(2)));
         assert_eq!(map.get(&plain_str).copied(), Some(None));
+    }
+
+    /// Spec: T-COL-009
+    #[test]
+    fn t_col_009_windows_tcp_listener_parsing_and_filtering() {
+        let rows = vec![
+            WindowsTcpListenerRow {
+                port: 5173,
+                proto: "tcp".to_string(),
+                addr: "127.0.0.1".to_string(),
+                pid: 200,
+            },
+            WindowsTcpListenerRow {
+                port: 3000,
+                proto: "tcp6".to_string(),
+                addr: "::".to_string(),
+                pid: 200,
+            },
+            // Duplicate row should be deduplicated
+            WindowsTcpListenerRow {
+                port: 3000,
+                proto: "tcp6".to_string(),
+                addr: "::".to_string(),
+                pid: 200,
+            },
+            // Unrelated PID should be excluded
+            WindowsTcpListenerRow {
+                port: 8080,
+                proto: "tcp".to_string(),
+                addr: "0.0.0.0".to_string(),
+                pid: 999,
+            },
+        ];
+        let pids = HashSet::from([200]);
+        let map = parse_windows_tcp_listeners(&rows, &pids);
+
+        assert_eq!(map.len(), 1);
+        assert_eq!(
+            map.get(&200).unwrap(),
+            &vec![
+                PortBinding {
+                    port: 3000,
+                    proto: "tcp6".to_string(),
+                    addr: "::".to_string(),
+                    pid: 200,
+                },
+                PortBinding {
+                    port: 5173,
+                    proto: "tcp".to_string(),
+                    addr: "127.0.0.1".to_string(),
+                    pid: 200,
+                },
+            ]
+        );
+    }
+
+    /// Spec: T-COL-010
+    #[cfg(windows)]
+    #[test]
+    fn t_col_010_windows_live_job_collection_and_gc() {
+        use crate::config::EffectivePolicy;
+        use crate::paths::windows_job_name_for_id;
+        use crate::platform::windows::{create_guarded_job, spawn_in_job};
+
+        let tmp = TempDir::new().unwrap();
+        let runtime_dir = tmp.path().join("runtime");
+        fs::create_dir_all(&runtime_dir).unwrap();
+
+        let id = format!("coltest-{}", std::process::id());
+        let unit = windows_job_name_for_id(&id);
+        let policy = EffectivePolicy {
+            memory_max_bytes: 256 * 1024 * 1024,
+            tasks_max: 32,
+            ..EffectivePolicy::default()
+        };
+        let guarded = create_guarded_job(&unit, &policy).unwrap();
+        let mut child = spawn_in_job(
+            &guarded.job,
+            &[
+                "cmd".to_string(),
+                "/C".to_string(),
+                "ping -n 6 127.0.0.1 >NUL".to_string(),
+            ],
+            &[],
+        )
+        .unwrap();
+
+        let live_meta = SessionMetadata {
+            id: id.clone(),
+            unit: unit.clone(),
+            cwd: tmp.path().display().to_string(),
+            cmd: "cmd ping".to_string(),
+            root_pid: child.id(),
+            created_at: now_rfc3339(),
+            warn_ratio: 0.75,
+            memory_max_bytes: Some(policy.memory_max_bytes),
+            tasks_max: Some(policy.tasks_max),
+            oom_kills: 0,
+        };
+        fs::write(
+            runtime_dir.join(format!("{id}.json")),
+            serde_json::to_vec(&live_meta).unwrap(),
+        )
+        .unwrap();
+
+        // Stale metadata entry whose Job Object does not exist and root_pid is dead
+        let stale_meta = SessionMetadata {
+            id: "stale-dead".to_string(),
+            unit: windows_job_name_for_id("stale-dead-nonexistent"),
+            cwd: tmp.path().display().to_string(),
+            cmd: "old".to_string(),
+            root_pid: u32::MAX - 1,
+            created_at: now_rfc3339(),
+            warn_ratio: 0.75,
+            memory_max_bytes: Some(policy.memory_max_bytes),
+            tasks_max: Some(policy.tasks_max),
+            oom_kills: 0,
+        };
+        let stale_path = runtime_dir.join("stale-dead.json");
+        fs::write(&stale_path, serde_json::to_vec(&stale_meta).unwrap()).unwrap();
+
+        let paths = CollectorPaths {
+            app_slice_dir: tmp.path().join("unused"),
+            proc_root: tmp.path().join("unused_proc"),
+            runtime_dir: runtime_dir.clone(),
+        };
+        let opts = CollectOptions {
+            include_ports: false,
+            include_git: false,
+            ..CollectOptions::default()
+        };
+        let snap = collect_host_status_with_options(&paths, &opts).unwrap();
+        assert!(!stale_path.exists());
+        assert_eq!(snap.sessions.len(), 1);
+        assert_eq!(snap.sessions[0].id, id);
+        assert_eq!(snap.sessions[0].root_pid, Some(child.id()));
+        assert!(snap.sessions[0].root_alive);
+        assert!(snap.sessions[0].memory.max_bytes == Some(policy.memory_max_bytes));
+        assert!(!snap.sessions[0].processes.is_empty());
+
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(guarded);
     }
 }

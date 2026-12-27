@@ -71,6 +71,35 @@ impl OomPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NestedPolicy {
+    #[default]
+    Passthrough,
+    Deny,
+}
+
+impl NestedPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NestedPolicy::Passthrough => "passthrough",
+            NestedPolicy::Deny => "deny",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, ConfigError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "passthrough" => Ok(NestedPolicy::Passthrough),
+            "deny" => Ok(NestedPolicy::Deny),
+            _ => Err(ConfigError::InvalidField {
+                field: "nested_policy",
+                value: raw.to_string(),
+                reason: "expected `passthrough` or `deny`",
+            }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectivePolicy {
     pub memory_max_bytes: u64,
@@ -80,6 +109,7 @@ pub struct EffectivePolicy {
     pub tasks_max: u64,
     pub cpu_quota: Option<String>,
     pub warn_ratio: f64,
+    pub nested_policy: NestedPolicy,
 }
 
 impl Default for EffectivePolicy {
@@ -92,6 +122,7 @@ impl Default for EffectivePolicy {
             tasks_max: DEFAULT_TASKS_MAX,
             cpu_quota: None,
             warn_ratio: DEFAULT_WARN_RATIO,
+            nested_policy: NestedPolicy::Passthrough,
         }
     }
 }
@@ -104,6 +135,7 @@ pub struct CliOverrides {
     pub tasks_max: Option<u64>,
     pub cpu_quota: Option<String>,
     pub oom_policy: Option<String>,
+    pub nested_policy: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -121,6 +153,7 @@ struct RawDefaults {
     tasks_max: Option<u64>,
     cpu_quota: Option<String>,
     warn_ratio: Option<f64>,
+    nested_policy: Option<String>,
 }
 
 /// Parses byte size string (`0`, `512m`, `2G`, `1TiB`, etc.) into bytes.
@@ -218,6 +251,25 @@ pub fn parse_cpu_quota(raw: &str) -> Result<String, ConfigError> {
     Ok(format!("{val}%"))
 }
 
+/// Converts a `cpu_quota` percentage string (per-core, e.g. `"200%"`) into Windows
+/// `JOBOBJECT_CPU_RATE_CONTROL_INFORMATION.CpuRate` (basis points of total logical CPU capacity, `1..=10000`).
+pub fn cpu_quota_to_windows_rate(cpu_quota: &str, logical_cpus: u32) -> Result<u32, ConfigError> {
+    let normalized = parse_cpu_quota(cpu_quota)?;
+    let pct: u64 = normalized
+        .strip_suffix('%')
+        .expect("normalized cpu_quota ends with `%`")
+        .parse()
+        .map_err(|_| ConfigError::InvalidField {
+            field: "cpu_quota",
+            value: cpu_quota.to_string(),
+            reason: "expected positive integer before `%`",
+        })?;
+    let cpus = u64::from(logical_cpus.max(1));
+    // Basis points: 100% of all cores = 10000; 1 core = 10000 / cpus.
+    let rate = ((pct as f64) * 100.0 / (cpus as f64)).round() as u64;
+    Ok(rate.clamp(1, 10_000) as u32)
+}
+
 /// Loads `config.toml` (if present), applies CLI overrides, and validates invariants.
 pub fn resolve_policy(
     config_path: Option<&Path>,
@@ -263,6 +315,14 @@ pub fn resolve_policy(
 
     if let Some(s) = cli.oom_policy.as_ref().or(raw_defaults.oom_policy.as_ref()) {
         policy.oom_policy = OomPolicy::parse(s)?;
+    }
+
+    if let Some(s) = cli
+        .nested_policy
+        .as_ref()
+        .or(raw_defaults.nested_policy.as_ref())
+    {
+        policy.nested_policy = NestedPolicy::parse(s)?;
     }
 
     if let Some(tasks) = cli.tasks_max.or(raw_defaults.tasks_max) {
@@ -481,7 +541,7 @@ mod tests {
         let (explicit_id, explicit_unit) =
             resolve_session_identity(Some("api_v2.test"), Path::new("/tmp"), &existing).unwrap();
         assert_eq!(explicit_id, "api_v2.test");
-        assert_eq!(explicit_unit, "agent-box-api_v2.test.scope");
+        assert_eq!(explicit_unit, unit_name_for_id("api_v2.test"));
 
         let (app_id, app_unit) =
             resolve_session_identity(None, Path::new("/tmp/my app.v1"), &existing).unwrap();
@@ -492,10 +552,53 @@ mod tests {
                 .chars()
                 .all(|c| matches!(c, '0'..='9' | 'a'..='f'))
         );
-        assert_eq!(app_unit, format!("agent-box-{app_id}.scope"));
+        assert_eq!(app_unit, unit_name_for_id(&app_id));
 
         let (root_id, _) = resolve_session_identity(None, Path::new("/"), &existing).unwrap();
         assert!(root_id.starts_with("session-"));
         assert_eq!(root_id.len(), "session-".len() + 4);
+    }
+
+    /// Spec: T-CFG-006
+    #[test]
+    fn t_cfg_006_nested_policy_and_platform_unit_names() {
+        use crate::paths::{id_from_unit_name, linux_scope_unit_for_id, windows_job_name_for_id};
+
+        assert_eq!(
+            NestedPolicy::parse("passthrough").unwrap(),
+            NestedPolicy::Passthrough
+        );
+        assert_eq!(NestedPolicy::parse("DENY").unwrap(), NestedPolicy::Deny);
+        assert!(NestedPolicy::parse("sibling").is_err());
+
+        let mut tmp = NamedTempFile::new().unwrap();
+        writeln!(tmp, "[defaults]\nnested_policy = \"deny\"\n").unwrap();
+        let from_file = resolve_policy(Some(tmp.path()), &CliOverrides::default()).unwrap();
+        assert_eq!(from_file.nested_policy, NestedPolicy::Deny);
+
+        let cli = CliOverrides {
+            nested_policy: Some("passthrough".to_string()),
+            ..Default::default()
+        };
+        let overridden = resolve_policy(Some(tmp.path()), &cli).unwrap();
+        assert_eq!(overridden.nested_policy, NestedPolicy::Passthrough);
+
+        let linux_unit = linux_scope_unit_for_id("demo-1a2b");
+        let win_unit = windows_job_name_for_id("demo-1a2b");
+        assert_eq!(linux_unit, "agent-box-demo-1a2b.scope");
+        assert_eq!(win_unit, "Local\\agent-box-demo-1a2b");
+        assert_eq!(id_from_unit_name(&linux_unit), Some("demo-1a2b"));
+        assert_eq!(id_from_unit_name(&win_unit), Some("demo-1a2b"));
+    }
+
+    /// Spec: T-CFG-007
+    #[test]
+    fn t_cfg_007_windows_cpu_quota_rate_conversion() {
+        assert_eq!(cpu_quota_to_windows_rate("200%", 8).unwrap(), 2500);
+        assert_eq!(cpu_quota_to_windows_rate("1%", 64).unwrap(), 2);
+        assert_eq!(cpu_quota_to_windows_rate("1%", 256).unwrap(), 1);
+        assert_eq!(cpu_quota_to_windows_rate("1600%", 4).unwrap(), 10_000);
+        assert!(cpu_quota_to_windows_rate("0%", 8).is_err());
+        assert!(cpu_quota_to_windows_rate("200", 8).is_err());
     }
 }

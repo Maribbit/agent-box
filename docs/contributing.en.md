@@ -92,20 +92,20 @@ Engineering benefits of this convention:
 
 ## 4. Development & Test Environment Standards
 
-**Native Linux (`x86_64` / `aarch64`) and Windows + WSL2** are equally supported as first-class development environments.
+**Native Linux (`x86_64` / `aarch64`), Windows + WSL2, and Native Windows (MSVC)** are equally supported as first-class development environments.
 
 ### 1. Environment & Test Matrix
 
-| Environment | Unit Tests (`cargo test`) | Live E2E (`systemd-run` / `cgroup2`) | Notes |
+| Environment | Unit Tests (`cargo test`) | Live E2E (`systemd-run` / Job Object) | Notes |
 | :--- | :---: | :---: | :--- |
 | **Native Linux** (Debian / Ubuntu / Fedora / Arch, etc.) | Supported | Supported | Requires `systemd` + unified `cgroup2` + user delegation (`agent-box doctor` has no `Fail`) |
 | **Windows + WSL2** (modern Linux distros) | Supported | Supported | Requires `systemd=true` and unified `cgroup2` |
-| **Non-systemd containers / GitHub Actions `ubuntu-latest`** | Supported | N/A | All `T-<MOD>-*` unit tests run hermetically via `tempfile` and injected stubs without host kernel side effects |
-| **Native Windows (`cargo.exe` in PowerShell)** | Unsupported | Unsupported | Code depends on `std::os::unix` and POSIX `libc`; on Windows hosts, always build and test through the WSL2 Linux toolchain |
+| **Native Windows** (PowerShell / Windows Terminal) | Supported | Supported | Uses Win32 Named Job Objects (`windows-sys`); `agent-box doctor` has no `Fail` |
+| **Non-systemd containers / GitHub Actions `ubuntu-latest` & `windows-latest`** | Supported | Per platform | All `T-<MOD>-*` unit tests run hermetically via `tempfile` and injected stubs; Windows also runs live Job Object tests |
 
 ### 2. Required Toolchain & WSL2 Conventions
 
-1. **Toolchain**: Native Linux Rust `stable` (with `rustfmt` and `clippy`), C linker (`build-essential` / `gcc`), and `git`.
+1. **Toolchain**: Platform-native Rust `stable` (with `rustfmt` and `clippy`), C linker (Linux `build-essential` / Windows MSVC Build Tools), and `git`.
 2. **WSL2 Cross-Filesystem Build Speed**: When source files live on a Windows NTFS drive (`/mnt/c/...`), configure `build.target-dir` inside WSL `~/.cargo/config.toml` to point at Linux `ext4` (e.g., `/home/<user>/.cache/cargo-target`) to avoid 9P filesystem overhead.
 3. **Line Endings**: Repository line endings are enforced as `LF` via [.gitattributes](../.gitattributes).
 

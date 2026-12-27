@@ -6,12 +6,12 @@
 
 ## 1. Positioning, Ecosystem Fit & Design Principles
 
-**Positioning**: A **session-level resource guardrail and task manager (CLI / TUI) for Coding Agents** on Linux and WSL2 (`agent-box`).
+**Positioning**: A **session-level resource guardrail and task manager (CLI / TUI) for foreground process trees** on **Linux / WSL2 and Native Windows** (`agent-box`). Designed primarily for CLI Coding Agents, it works equally well for any foreground process tree such as builds, test suites, dev servers, or entire terminal workspaces.
 
 It solves two core operational problems:
 
-1. **OOM Isolation & Host Protection (Resource Guardrails)**: Wraps every Agent session in kernel-enforced memory, swap, task-count, and CPU guardrails inside memory-constrained WSL2 or Linux workstations, preventing a single runaway build, test runner, or memory leak from freezing the VM or crashing IDE remote servers.
-2. **Blast-Radius Visibility & Tiered Cleanup (Session Operations)**: Reveals in real time which child/orphan processes a session has spawned, which ports it is listening on, and how many workspace files are dirty in Git—supporting targeted single-process kill, children-only cleanup (preserving the main Agent chat), or atomic full-session teardown.
+1. **OOM Isolation & Host Protection (Resource Guardrails)**: Wraps every session in kernel-enforced memory, swap/commit, process/task-count, and CPU guardrails across memory-constrained WSL2, Linux, and Windows workstations, preventing a single runaway build, test runner, or memory leak from freezing the host or crashing IDE remote servers.
+2. **Blast-Radius Visibility & Tiered Cleanup (Session Operations)**: Reveals in real time which child/orphan processes a session has spawned, which ports it is listening on, and how many workspace files are dirty in Git—supporting targeted single-process kill, children-only cleanup (preserving the main Agent chat), and **unified automatic full-tree teardown when the root process exits**.
 
 ### 1.1 Ecosystem Differentiation
 
@@ -23,11 +23,12 @@ It solves two core operational problems:
 
 ### 1.2 Core Design Principles
 
-* **Kernel as Source of Truth**: Never rely on Agent internal logs or wrapper hooks. Process trees, memory breakdown (anonymous working set vs. page cache), pressure stall metrics (PSI), and listening sockets are read directly from Linux `cgroups v2` and `/proc`.
-* **Agent-Agnostic**: Operates strictly on process scopes and working directories—equally capable of governing Claude Code, Codex, OpenCode, Gemini CLI, or arbitrary shell workflows.
+* **Kernel as Source of Truth**: Never rely on Agent internal logs or wrapper hooks. Process trees, memory breakdown (Linux anonymous working set vs. page cache; Windows `PrivateUsage` private commit bytes), stall metrics (Linux PSI), and listening sockets are read directly from OS kernels (Linux `cgroups v2`/`/proc` or Windows Job Objects/Win32 APIs).
+* **Process-Agnostic**: Operates strictly on process trees and working directories—equally capable of governing Claude Code, Codex, OpenCode, Gemini CLI, build/test commands, or arbitrary shell sessions.
 * **Stateless Core + Versioned JSON Contract**: Distributed as a single native Rust binary exposing a versioned JSON schema consumed identically by the built-in TUI and future editor/terminal extensions.
-* **Linux / WSL2 First + Built-in Diagnostics**: Leverages `systemd-run --user`, `cgroups v2`, and `/proc` directly without cross-platform lowest-common-denominator compromises, paired with a first-class `doctor` command to smooth out WSL2/distro setup differences.
-* **Zero-Friction Daily Adoption**: Global defaults in `config.toml` plus automatic session naming allow transparent adoption via simple shell aliases (e.g., `alias claude='agent-box run -- claude'`).
+* **Native OS Primitives + Unified Semantics**: Abstracts OS internals under `src/platform/` to leverage Linux/WSL2 (`systemd-run --user` + `cgroups v2` + `/proc`) and Native Windows (Named Job Objects + `KILL_ON_JOB_CLOSE` + Win32 APIs) directly while leaving room for a future degraded macOS backend; paired with `doctor` to smooth out setup differences.
+* **Unified Exit Cleanup & Nesting Protection**: Orphans remain visible and sweepable while the root process runs, and the entire session tree is torn down automatically when the root exits on both Linux and Windows. Env + kernel nesting detection defaults to `passthrough`, preventing runaway recursion and sibling scope escapes on Linux.
+* **Zero-Friction Daily Adoption**: Global defaults in `config.toml` plus automatic session naming allow transparent adoption via shell aliases or PowerShell functions.
 
 ---
 
@@ -37,8 +38,8 @@ The system is partitioned into three strict layers separating kernel enforcement
 
 | Layer | Core Components | Responsibilities |
 | :--- | :--- | :--- |
-| **1. OS Kernel Layer**<br>*(Enforcement)* | `systemd-run --user`<br>`cgroups v2` / `/proc` / `PSI` | Enforces hard limits (`MemoryMax`, `MemorySwapMax`, `OOMPolicy`, `TasksMax`, `CPUQuota`) and exposes authoritative process trees, memory breakdown (`anon`/`file`), pressure metrics, and socket tables. |
-| **2. Core Engine Layer**<br>*(Core Engine)* | **Config** (defaults & naming)<br>**Doctor** (environment checks)<br>**Launcher** (scope & TTY guard)<br>**Collector** (sampling & GC)<br>**Controller** (tiered termination) | Loads defaults and generates session IDs; validates cgroup v2 delegation; launches transient scopes with TTY restoration; reads kernel virtual filesystems at low overhead; executes single-PID, children-only, or full-scope termination. |
+| **1. OS Kernel Layer**<br>*(Enforcement)* | **Linux/WSL2**: `systemd-run --user` / `cgroups v2` / `/proc` / `PSI`<br>**Windows**: Named Job Object (`Local\agent-box-<id>`) / IOCP / Win32 API | Enforces hard limits (memory ceiling, swap/commit, OOM policy, process/task limit, CPU quota, exit auto-cleanup `KILL_ON_JOB_CLOSE`) and exposes authoritative process trees, memory, pressure, and socket tables. |
+| **2. Core Engine Layer**<br>*(Core Engine)* | **Platform** (`src/platform/` adapter boundary; macOS reserved)<br>**Config** (defaults, policy & naming)<br>**Doctor** (environment checks)<br>**Launcher** (boundary, nesting guard, TTY/Console & exit cleanup)<br>**Collector** (sampling & GC)<br>**Controller** (tiered termination) | Isolates OS specifics; loads defaults and generates session IDs; validates host prerequisites; launches guarded sessions with nesting protection, terminal restoration, and exit cleanup; collects kernel snapshots; executes single-PID, children-only, or full-session termination. |
 | **3. Presentation Layer**<br>*(Presentation)* | **CLI** (`doctor`/`run`/`status`/`kill`)<br>**Built-in TUI** (`top`)<br>**JSON API** (`status --json`) | Command-line entry points, interactive real-time task manager, and standardized JSON output for external integrations. |
 
 ---
@@ -63,8 +64,9 @@ Wraps arbitrary CLI Agent commands inside isolated transient user-level `systemd
 
 #### 3.2.1 Naming & Default Configuration (Config)
 
-* Loads defaults from `~/.config/agent-box/config.toml` (explicit CLI flags override config values).
-* Auto-generates readable session IDs `<cwd_basename>-<4hex_or_seq>` when `--name` is omitted, mapped to `agent-box-<id>.scope`.
+* **Config path**: Linux/WSL2 reads `$XDG_CONFIG_HOME/agent-box/config.toml` or `~/.config/agent-box/config.toml`; Windows reads `%APPDATA%\agent-box\config.toml` (falling back to `%USERPROFILE%\.config\agent-box\config.toml`). Explicit CLI flags override config values.
+* Auto-generates readable session IDs `<cwd_basename>-<4hex_or_seq>` when `--name` is omitted; maps to `agent-box-<id>.scope` on Linux and `Local\agent-box-<id>` Named Job Object on Windows.
+* **Nesting & Recursion Guard**: Child processes receive `AGENT_BOX_SESSION=<id>` and `AGENT_BOX_DEPTH=<n>`, paired with kernel-level detection (Linux `/proc/self/cgroup` check for `agent-box-*.scope`; Windows `IsProcessInJob` check against active `agent-box` Jobs). Defaults to `nested_policy = "passthrough"` (executes directly inside the enclosing boundary without spawning a sibling scope or nested duplicate session); `deny` rejects nested invocations with an error.
 * Recommended transparent shell alias setup:
   ```bash
   alias claude='agent-box run -- claude'
@@ -82,18 +84,24 @@ Wraps arbitrary CLI Agent commands inside isolated transient user-level `systemd
 | **Task Limit** | `TasksMax` | `256` by default | Prevents runaway fork loops from exhausting host PIDs. |
 | **CPU Quota** | `CPUQuota` | Optional (configurable, e.g., `200%`) | Prevents busy-loops from saturating all host CPU cores. |
 
-#### 3.2.3 `systemd-run` Invocation & Interactive TTY Guard
+#### 3.2.3 Launch Invocation, TTY/Console Guard & Unified Exit Cleanup
 
-* Invocation pattern: `systemd-run --user --scope --unit=agent-box-<id>.scope --quiet [--expand-environment=no] -p ... -- <cmd...>`.
-  * Passes `--expand-environment=no` on systemd >= 256 to prevent warnings or unintended `$VAR` expansion in user arguments.
-* **Automatic Terminal State Restoration**: Interactive TUI Agents rely heavily on raw mode. When stdin is a TTY, Launcher snapshots `termios` prior to execution and restores it via signal handlers and a Rust `Drop` guard upon normal exit, crash, or external `agent-box kill`, preventing broken echo or garbled line discipline.
+* **Linux / WSL2**:
+  * Invocation pattern: `systemd-run --user --scope --unit=agent-box-<id>.scope --quiet [--expand-environment=no] -p ... -- <cmd...>` (`--expand-environment=no` on systemd >= 256).
+  * **Terminal State Restoration**: When stdin is a TTY, snapshots `termios` prior to execution and restores it via a Rust `Drop` guard.
+  * **Unified Exit Auto-Cleanup**: After `child.wait()` (or guard drop), inspects `cgroup.procs`; if any orphan descendants linger, automatically invokes `systemctl --user stop <unit>` (zero overhead on clean exit).
+* **Native Windows**:
+  * Creates Named Job Object `Local\agent-box-<id>` with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS`, and optional `JOBOBJECT_CPU_RATE_CONTROL_HARD_CAP` (converting per-core percentage to `1..=10000` scaled by logical CPU count).
+  * Spawns target process with `CREATE_SUSPENDED` → `AssignProcessToJobObject` → resumes threads so no child process can escape.
+  * Associates an IOCP listener for `JOB_OBJECT_MSG_JOB_MEMORY_LIMIT` / `JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT`, updating `oom_kills` and terminating the Job when `oom_policy = "kill"`.
+  * Restores console mode via `ConsoleModeGuard` (`GetConsoleMode`/`SetConsoleMode`) and forwards Ctrl+C via `CtrlHandlerGuard` (`SetConsoleCtrlHandler`). Closing the Job handle on root exit atomically tears down all remaining descendants.
 
 #### 3.2.4 Lightweight Metadata & Zombie GC
 
-* Writes transient session metadata to `/run/user/$UID/agent-box/<id>.json` (`tmpfs`, cleared on reboot): `id`, `unit`, `cmd`, `cwd`, `root_pid`, `created_at`, `warn_ratio`.
+* Writes transient session metadata to the runtime dir (Linux: `/run/user/$UID/agent-box/<id>.json`; Windows: `%LOCALAPPDATA%\agent-box\run\<id>.json`): `id`, `unit`, `cmd`, `cwd`, `root_pid`, `created_at`, `warn_ratio`, plus backward-compatible optional fields `memory_max_bytes`, `tasks_max`, and `oom_kills`.
 * **Dual-Layer Cleanup**:
-  1. Launcher removes its metadata file immediately after the wrapped command exits.
-  2. If Launcher itself is killed (`SIGKILL`), Collector treats `/sys/fs/cgroup/.../agent-box-*.scope` existence as the sole source of truth and garbage-collects stale JSON files automatically during scans.
+  1. Launcher performs lingering-descendant cleanup and removes its metadata file immediately after the wrapped command exits.
+  2. If Launcher itself is killed, Collector treats OS object existence (Linux scope directory / openable Windows Named Job Object) as the sole source of truth and garbage-collects stale JSON files automatically during scans.
 
 ### 3.3 Monitoring & Collection Module (Collector)
 
@@ -251,18 +259,18 @@ warn_ratio = 0.75          # anon / memory_max warning threshold
 
 ### 4.3 Build & Distribution Strategy
 
-Because the dependency graph stays pure Rust plus base `libc` (zero heavy native C dynamic libraries), the primary deliverable for Linux and WSL2 users is a **zero-dependency static single binary**:
+Because the dependency graph stays pure Rust plus minimal platform APIs (Linux `libc`, Windows `windows-sys`, zero heavy native C dynamic libraries), the primary deliverable for Linux, WSL2, and Windows users is a **zero-dependency standalone single binary**:
 
-1. **Primary Channel (GitHub Releases Static Binaries)**:
-   * Targets: `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (statically linked with musl to eliminate glibc version mismatches across distros), accompanied by `SHA256SUMS` and a one-line shell installer (`~/.local/bin/agent-box`).
+1. **Primary Channel (GitHub Releases Single Binaries)**:
+   * Targets: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` (`.tar.gz` + `install.sh`), and `x86_64-pc-windows-msvc` (`.zip` + `install.ps1`), accompanied by `SHA256SUMS`.
 2. **Rust Ecosystem (`crates.io` + `cargo-binstall`)**:
-   * Published to `crates.io` for `cargo install agent-box`, with `[package.metadata.binstall]` metadata so `cargo binstall agent-box` fetches prebuilt static binaries directly.
+   * Published to `crates.io` for `cargo install agent-box`, with `[package.metadata.binstall]` metadata so `cargo binstall agent-box` fetches prebuilt binaries directly.
 3. **Automated CI & Releases (GitHub Actions)**:
-   * PR / Push Gate: `ubuntu-latest` runs `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `./scripts/verify-docs.sh` (bilingual spec & 1-to-1 test ID audit).
-   * Tag Release: Pushing a semver tag (e.g., `v0.1.0`) cross-compiles both musl targets and publishes the GitHub Release automatically.
+   * PR / Push Gate: Runs `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` in parallel on `ubuntu-latest` and `windows-latest`; the Linux job also runs `./scripts/verify-docs.sh` (bilingual spec & 1-to-1 test ID audit).
+   * Tag Release: Pushing a semver tag (e.g., `v0.1.0`) cross-compiles both Linux musl targets and the Windows MSVC package and publishes the GitHub Release automatically.
 4. **Deferred Channels & Explicit Non-Goals**:
-   * Optional later additions: Homebrew Tap (Linuxbrew), `.deb`, or AUR packages once Phase 2 stabilizes.
-   * **Non-goals**: Docker images (conflicts with lightweight host-process supervision) and native Windows `.exe` binaries (`agent-box` executes inside the WSL2 Linux kernel space).
+   * Optional later additions: degraded macOS backend, Homebrew Tap, `.deb`, `winget`, or AUR packages.
+   * **Non-goals**: Docker images (conflicts with lightweight host-process supervision).
 
 ---
 

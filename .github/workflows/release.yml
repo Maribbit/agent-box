@@ -65,7 +65,7 @@ jobs:
       - name: Verify install script syntax
         run: sh -n scripts/install.sh
 
-  build:
+  build-linux:
     needs: verify
     runs-on: ubuntu-latest
     strategy:
@@ -123,8 +123,48 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  build-windows:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-x86_64-pc-windows-msvc
+
+      - name: Run Windows tests before packaging
+        run: cargo test --locked
+
+      - name: Build Windows release binary
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Smoke test & package release zip
+        shell: pwsh
+        run: |
+          $Bin = "target/x86_64-pc-windows-msvc/release/agent-box.exe"
+          & $Bin --version
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          $Archive = "dist/agent-box-${{ needs.verify.outputs.tag }}-x86_64-pc-windows-msvc.zip"
+          Compress-Archive -Path $Bin -DestinationPath $Archive -Force
+          Get-Item $Archive | Select-Object Name, Length
+
+      - name: Upload target artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-x86_64-pc-windows-msvc
+          path: dist/*.zip
+          if-no-files-found: error
+
   publish:
-    needs: [verify, build]
+    needs: [verify, build-linux, build-windows]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
@@ -138,12 +178,13 @@ jobs:
           pattern: dist-*
           merge-multiple: true
 
-      - name: Generate SHA256SUMS and include installer
+      - name: Generate SHA256SUMS and include installers
         env:
           DIST_DIR: ${{ runner.temp }}/dist
         run: |
           cp scripts/install.sh "${DIST_DIR}/install.sh"
-          (cd "${DIST_DIR}" && sha256sum agent-box-*.tar.gz > SHA256SUMS)
+          cp scripts/install.ps1 "${DIST_DIR}/install.ps1"
+          (cd "${DIST_DIR}" && sha256sum agent-box-*.tar.gz agent-box-*.zip > SHA256SUMS)
           cat "${DIST_DIR}/SHA256SUMS"
 
       - name: Create or Update GitHub Release
@@ -155,14 +196,18 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
               "${DIST_DIR}"/agent-box-*.tar.gz \
+              "${DIST_DIR}"/agent-box-*.zip \
               "${DIST_DIR}/SHA256SUMS" \
               "${DIST_DIR}/install.sh" \
+              "${DIST_DIR}/install.ps1" \
               --clobber
           else
             gh release create "$TAG" \
               "${DIST_DIR}"/agent-box-*.tar.gz \
+              "${DIST_DIR}"/agent-box-*.zip \
               "${DIST_DIR}/SHA256SUMS" \
               "${DIST_DIR}/install.sh" \
+              "${DIST_DIR}/install.ps1" \
               --title "agent-box ${TAG}" \
               --generate-notes
           fi

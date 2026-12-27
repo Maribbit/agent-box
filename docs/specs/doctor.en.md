@@ -6,7 +6,7 @@
 
 ## 1. Scope & Responsibilities
 
-The `DOC` module implements `agent-box doctor`, inspecting Linux / WSL2 prerequisites—unified cgroup v2, systemd user delegation, delegated controllers, PSI, and Swap—and emitting structured results with actionable remediation snippets.
+The `DOC` module implements `agent-box doctor`: on Linux / WSL2 it inspects unified cgroup v2, systemd user delegation, delegated controllers, PSI, and Swap; on Native Windows it inspects OS version (nested Job support), Job Object API readiness, host memory, console VT capability, and runtime directory writability, emitting structured results with actionable remediation snippets.
 
 This module is **read-only** and never modifies host system files automatically.
 
@@ -16,6 +16,8 @@ This module is **read-only** and never modifies host system files automatically.
 
 Each check yields one of `Pass`, `Warn`, or `Fail`:
 
+#### Linux / WSL2 Checks
+
 | Check ID | Target | `Pass` Condition | `Warn` Condition | `Fail` Condition |
 | :--- | :--- | :--- | :--- | :--- |
 | `cgroup_v2` | `/sys/fs/cgroup` mount type | Mounted as unified `cgroup2` | — | Not mounted or non-`cgroup2` (legacy v1/hybrid) |
@@ -23,6 +25,16 @@ Each check yields one of `Pass`, `Warn`, or `Fail`:
 | `controllers` | Delegated subtree controllers | `cgroup.subtree_control` contains `memory`, `pids`, and `cpu` | Contains `memory` and `pids`, missing only `cpu` (`CPUQuota` unavailable) | Missing `memory` or `pids` |
 | `psi_and_swap` | PSI & memory/Swap visibility | `/proc/pressure/memory` is readable | PSI unavailable (falls back to `anon`-ratio warnings) | — |
 | `systemd_version` | `systemd` capability probe | Version ≥ 256 (`--expand-environment=no` supported) | Version < 256 or unparseable (flag omitted automatically) | — |
+
+#### Native Windows Checks
+
+| Check ID | Target | `Pass` Condition | `Warn` Condition | `Fail` Condition |
+| :--- | :--- | :--- | :--- | :--- |
+| `windows_version` | Windows NT version & nested Jobs | NT version ≥ 6.2 (Windows 8 / 10 / 11 with nested Job Object support) | Version could not be queried | NT version < 6.2 (nested Job Objects unsupported) |
+| `job_object_api` | Job Object creation & limit query | Successfully creates a transient Job Object and sets/queries limits | — | Creation or limit setup fails (includes Win32 error detail) |
+| `host_memory` | Host physical RAM & commit visibility | Reads total and available memory via `GlobalMemoryStatusEx` | Host memory query unavailable | — |
+| `console_vt` | Console VT / interactive terminal support | Output is redirected or supports VT processing | Interactive console lacks VT (suggests Windows Terminal) | — |
+| `runtime_dir` | Runtime metadata directory writability | `%LOCALAPPDATA%\agent-box\run` (or fallback) exists and is writable | — | Cannot create or write runtime metadata directory |
 
 ### 2.2 Remediation & Overall Verdict
 
@@ -42,3 +54,5 @@ Each check yields one of `Pass`, `Warn`, or `Fail`:
 | `T-DOC-002` | Missing `memory` delegation triggers Fail & remediation | `subtree_control` has `pids` only, `Delegate=no` | `systemd_user` and `controllers` are `Fail`; remediation mentions `Delegate=yes`; `overall_ok == false` | `t_doc_002_` |
 | `T-DOC-003` | Missing `cpu` controller & older systemd only Warn | `subtree_control` has `memory pids` (no `cpu`), `systemd 252`, no PSI | Affected checks are `Warn` with zero `Fail`; `overall_ok == true` | `t_doc_003_` |
 | `T-DOC-004` | Non-cgroup2 or non-systemd PID 1 fails clearly | `/proc/mounts` shows cgroup v1 and PID 1 is `init` | `cgroup_v2` and `systemd_user` are `Fail` with `.wslconfig`/`wsl.conf` remediation hints | `t_doc_004_` |
+| `T-DOC-005` | Healthy Windows host passes all checks | Injected Windows 11 version, Job Object OK, host memory OK, VT OK, writable runtime dir | All 5 checks are `Pass`; `overall_ok == true` | `t_doc_005_` |
+| `T-DOC-006` | Windows Job API failure & non-VT console warning | Case A: Job API error and NT < 6.2; Case B: only `console_vt` disabled | Case A: `job_object_api` and `windows_version` are `Fail` with remediations and `overall_ok == false`; Case B: `Warn` only, `overall_ok == true` | `t_doc_006_` |

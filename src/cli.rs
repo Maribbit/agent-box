@@ -1,9 +1,9 @@
 use clap::{Args, Parser, Subcommand};
 
-use crate::collector::{CollectorPaths, SessionStatus, StatusSnapshot, collect_status};
+use crate::collector::{CollectorPaths, SessionStatus, StatusSnapshot, collect_host_status};
 use crate::config::{CliOverrides, resolve_policy};
-use crate::controller::{KillOutcome, RealSignalSender, RealSystemctlRunner, kill_session_with};
-use crate::doctor::{evaluate_environment, probe_host_environment, render_doctor_report};
+use crate::controller::{KillOutcome, kill_host_session};
+use crate::doctor::{probe_and_evaluate_host, render_doctor_report};
 use crate::launcher::run_session;
 use crate::paths::{default_app_slice_dir, default_config_path, default_runtime_dir};
 use crate::tui::run_tui;
@@ -77,6 +77,9 @@ pub struct RunArgs {
     /// OOM handling policy (`continue` or `kill`)
     #[arg(long = "oom-policy")]
     pub oom_policy: Option<String>,
+    /// Nested invocation policy (`passthrough` or `deny`)
+    #[arg(long = "nested")]
+    pub nested_policy: Option<String>,
     /// Command and arguments to execute inside the guarded scope
     #[arg(required = true, num_args = 1.., allow_hyphen_values = true, last = true)]
     pub cmd: Vec<String>,
@@ -158,8 +161,7 @@ pub fn execute_cli() -> i32 {
     let cli = Cli::parse();
     match cli.command {
         Commands::Doctor { json } => {
-            let env = probe_host_environment();
-            let report = evaluate_environment(&env);
+            let report = probe_and_evaluate_host();
             if json {
                 match serde_json::to_string_pretty(&report) {
                     Ok(s) => println!("{s}"),
@@ -181,6 +183,7 @@ pub fn execute_cli() -> i32 {
                 tasks_max: run_args.tasks_max,
                 cpu_quota: run_args.cpu_quota,
                 oom_policy: run_args.oom_policy,
+                nested_policy: run_args.nested_policy,
             };
             let cfg_path = default_config_path();
             let policy = match resolve_policy(cfg_path.as_deref(), &overrides) {
@@ -208,7 +211,7 @@ pub fn execute_cli() -> i32 {
         }
         Commands::Status { json } => {
             let paths = CollectorPaths::host_default();
-            let snap = match collect_status(&paths) {
+            let snap = match collect_host_status(&paths) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("status error: {e}");
@@ -234,22 +237,16 @@ pub fn execute_cli() -> i32 {
             force,
         } => {
             let paths = CollectorPaths::host_default();
-            let systemctl = RealSystemctlRunner;
-            let signaler = RealSignalSender;
-            match kill_session_with(&name, children_only, force, &paths, &systemctl, &signaler) {
+            match kill_host_session(&name, children_only, force, &paths) {
                 Ok(KillOutcome::FullTeardown { unit }) => {
-                    println!("Stopped session scope `{unit}`.");
+                    println!("Stopped session `{unit}`.");
                     0
                 }
                 Ok(KillOutcome::ChildrenSwept {
                     signaled_pids,
-                    signal,
+                    mode,
                 }) => {
-                    let sig_name = if signal == libc::SIGKILL {
-                        "SIGKILL"
-                    } else {
-                        "SIGTERM"
-                    };
+                    let sig_name = mode.display_name();
                     if signaled_pids.is_empty() {
                         println!("No child processes found; main process untouched.");
                     } else {
@@ -261,12 +258,8 @@ pub fn execute_cli() -> i32 {
                     }
                     0
                 }
-                Ok(KillOutcome::PidSignaled { pid, signal }) => {
-                    let sig_name = if signal == libc::SIGKILL {
-                        "SIGKILL"
-                    } else {
-                        "SIGTERM"
-                    };
+                Ok(KillOutcome::PidSignaled { pid, mode }) => {
+                    let sig_name = mode.display_name();
                     println!("Sent {sig_name} to pid {pid}.");
                     0
                 }
@@ -493,5 +486,30 @@ mod tests {
         assert!(table.contains("DIRTY"));
         assert!(table.contains(":3000,:5173"));
         assert!(table.contains(" 4 "));
+    }
+
+    /// Spec: T-CLI-005
+    #[test]
+    fn t_cli_005_nested_flag_parsing() {
+        let pass =
+            Cli::try_parse_from(["agent-box", "run", "--nested", "passthrough", "--", "cmd"])
+                .unwrap();
+        match pass.command {
+            Commands::Run(r) => assert_eq!(r.nested_policy.as_deref(), Some("passthrough")),
+            _ => panic!("expected Run command"),
+        }
+
+        let deny =
+            Cli::try_parse_from(["agent-box", "run", "--nested", "deny", "--", "cmd"]).unwrap();
+        match deny.command {
+            Commands::Run(r) => assert_eq!(r.nested_policy.as_deref(), Some("deny")),
+            _ => panic!("expected Run command"),
+        }
+
+        let default = Cli::try_parse_from(["agent-box", "run", "--", "cmd"]).unwrap();
+        match default.command {
+            Commands::Run(r) => assert_eq!(r.nested_policy, None),
+            _ => panic!("expected Run command"),
+        }
     }
 }
