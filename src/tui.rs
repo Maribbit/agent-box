@@ -1,7 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
@@ -19,15 +17,13 @@ use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
 
 use crate::cli::format_bytes_human;
 use crate::collector::{
-    CollectOptions, CollectorPaths, DEFAULT_GIT_TIMEOUT, PortBinding, ProcessInfo, SessionSnapshot,
-    SessionStatus, StatusSnapshot, collect_git_dirty_counts, collect_host_ports,
-    collect_host_status_with_options,
+    CollectOptions, CollectorPaths, PortBinding, ProcessInfo, SCHEMA_VERSION, SessionSnapshot,
+    SessionStatus, StatusSnapshot, collect_host_ports, collect_host_status_with_options,
 };
 use crate::controller::{KillOutcome, kill_host_session, kill_host_single_pid};
 use crate::platform::SignalMode;
 
 const PORT_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
-const GIT_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusPane {
@@ -55,7 +51,6 @@ pub enum AppAction {
     FullTeardown {
         session_id: String,
     },
-    RefreshGit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,7 +196,6 @@ pub struct TuiApp {
     pub selected_process: usize,
     pub mode: UiMode,
     pub pending_sigkill: Option<(String, u32)>,
-    pub git_refreshing: bool,
     pub notice: String,
     pub should_quit: bool,
 }
@@ -215,7 +209,6 @@ impl TuiApp {
             selected_process: 0,
             mode: UiMode::Normal,
             pending_sigkill: None,
-            git_refreshing: false,
             notice: "Ready".to_string(),
             should_quit: false,
         }
@@ -260,13 +253,6 @@ impl TuiApp {
 
     pub fn set_notice(&mut self, msg: impl Into<String>) {
         self.notice = msg.into();
-    }
-
-    pub fn on_git_refreshed(&mut self, repo_count: usize) {
-        if self.git_refreshing {
-            self.git_refreshing = false;
-            self.notice = format!("Workspace Git status refreshed ({repo_count} repo(s))");
-        }
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> AppAction {
@@ -395,16 +381,6 @@ impl TuiApp {
                 self.notice = format!("Press y/Enter to stop `{id}`, any other key to cancel");
                 AppAction::None
             }
-            KeyCode::Char('r') => {
-                if self.snapshot.sessions.is_empty() {
-                    self.git_refreshing = false;
-                    self.notice = "No active sessions to refresh".to_string();
-                    return AppAction::None;
-                }
-                self.git_refreshing = true;
-                self.notice = "Refreshing workspace Git status...".to_string();
-                AppAction::RefreshGit
-            }
             _ => AppAction::None,
         }
     }
@@ -490,7 +466,6 @@ pub fn render_ui(frame: &mut Frame<'_>, app: &TuiApp) {
             Cell::from("-"),
             Cell::from("-"),
             Cell::from("-"),
-            Cell::from("-"),
         ])]
     } else {
         app.snapshot
@@ -520,10 +495,6 @@ pub fn render_ui(frame: &mut Frame<'_>, app: &TuiApp) {
                         .collect::<Vec<_>>()
                         .join(",")
                 };
-                let dirty_col = s
-                    .workspace_dirty_files
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|| "-".to_string());
                 let psi_col = format!(
                     "{:.1}/{:.1}",
                     s.memory.psi_some_avg10, s.memory.psi_full_avg10
@@ -539,7 +510,6 @@ pub fn render_ui(frame: &mut Frame<'_>, app: &TuiApp) {
                     Cell::from(psi_col),
                     Cell::from(proc_col),
                     Cell::from(ports_col),
-                    Cell::from(dirty_col),
                 ])
             })
             .collect()
@@ -548,13 +518,12 @@ pub fn render_ui(frame: &mut Frame<'_>, app: &TuiApp) {
     let sessions_table = Table::new(
         session_rows,
         [
-            Constraint::Length(20),
+            Constraint::Length(22),
             Constraint::Length(11),
             Constraint::Length(28),
             Constraint::Length(10),
             Constraint::Length(8),
-            Constraint::Min(12),
-            Constraint::Length(6),
+            Constraint::Min(14),
         ],
     )
     .header(
@@ -565,7 +534,6 @@ pub fn render_ui(frame: &mut Frame<'_>, app: &TuiApp) {
             "PSI s/f",
             "PROCS",
             "PORTS",
-            "DIRTY",
         ])
         .style(Style::default().add_modifier(Modifier::BOLD)),
     )
@@ -675,7 +643,7 @@ pub fn render_ui(frame: &mut Frame<'_>, app: &TuiApp) {
 
     // 4. Footer Keybinding Bar
     let footer = Paragraph::new(
-        " Tab: Focus | ↑/↓: Select | k: Kill PID (2x Force) | c: Sweep Children | K: Teardown | r: Refresh Git | q: Quit",
+        " Tab: Focus | ↑/↓: Select | k: Kill PID (2x Force) | c: Sweep Children | K: Teardown | q: Quit",
     )
     .style(Style::default().fg(Color::Gray));
     frame.render_widget(footer, chunks[3]);
@@ -705,38 +673,21 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Runs the interactive `agent-box top` event loop with rate-limited ports and async Git worker.
+/// Runs the interactive `agent-box top` event loop with rate-limited port scanning.
 pub fn run_tui(paths: &CollectorPaths, interval_ms: u64) -> io::Result<()> {
     let mut guard = TerminalGuard::enter()?;
 
     let tick_rate = Duration::from_millis(interval_ms.max(100));
     let mut cached_ports: HashMap<u32, Vec<PortBinding>> = HashMap::new();
-    let mut cached_git: HashMap<String, Option<u64>> = HashMap::new();
     let mut last_port_scan = Instant::now() - PORT_REFRESH_INTERVAL;
-    let mut last_git_trigger = Instant::now() - GIT_REFRESH_INTERVAL;
-
-    // Background worker for non-blocking `git status --porcelain`
-    let (git_req_tx, git_req_rx) = mpsc::channel::<Vec<String>>();
-    let (git_res_tx, git_res_rx) = mpsc::channel::<HashMap<String, Option<u64>>>();
-    thread::spawn(move || {
-        while let Ok(cwds) = git_req_rx.recv() {
-            let map = collect_git_dirty_counts(&cwds, DEFAULT_GIT_TIMEOUT);
-            if git_res_tx.send(map).is_err() {
-                break;
-            }
-        }
-    });
 
     let initial_opts = CollectOptions {
         include_ports: true,
-        include_git: false,
-        git_timeout: DEFAULT_GIT_TIMEOUT,
         cached_ports: None,
-        cached_git: Some(&cached_git),
     };
     let initial_snap =
         collect_host_status_with_options(paths, &initial_opts).unwrap_or(StatusSnapshot {
-            schema_version: 2,
+            schema_version: SCHEMA_VERSION,
             timestamp: String::new(),
             sessions: Vec::new(),
         });
@@ -745,23 +696,12 @@ pub fn run_tui(paths: &CollectorPaths, interval_ms: u64) -> io::Result<()> {
     let mut last_tick = Instant::now() - tick_rate;
 
     loop {
-        // Drain completed async Git results
-        while let Ok(updated_git) = git_res_rx.try_recv() {
-            let repo_count = updated_git.values().filter(|v| v.is_some()).count();
-            cached_git = updated_git;
-            app.on_git_refreshed(repo_count);
-            last_tick = Instant::now() - tick_rate;
-        }
-
         if last_tick.elapsed() >= tick_rate {
-            // Fast cgroup/Job + proc refresh (ports rate-limited, git always from async cache)
+            // Fast cgroup/Job + proc refresh (ports rate-limited)
             let need_ports = last_port_scan.elapsed() >= PORT_REFRESH_INTERVAL;
             let opts = CollectOptions {
                 include_ports: false,
-                include_git: false,
-                git_timeout: DEFAULT_GIT_TIMEOUT,
                 cached_ports: Some(&cached_ports),
-                cached_git: Some(&cached_git),
             };
             if let Ok(mut snap) = collect_host_status_with_options(paths, &opts) {
                 if need_ports {
@@ -789,14 +729,6 @@ pub fn run_tui(paths: &CollectorPaths, interval_ms: u64) -> io::Result<()> {
                         session_ports.dedup();
                         s.ports = session_ports;
                     }
-                }
-                if last_git_trigger.elapsed() >= GIT_REFRESH_INTERVAL {
-                    if !snap.sessions.is_empty() {
-                        let cwds: Vec<String> =
-                            snap.sessions.iter().map(|s| s.cwd.clone()).collect();
-                        let _ = git_req_tx.send(cwds);
-                    }
-                    last_git_trigger = Instant::now();
                 }
                 app.update_snapshot(snap);
             }
@@ -853,16 +785,6 @@ pub fn run_tui(paths: &CollectorPaths, interval_ms: u64) -> io::Result<()> {
                     }
                     last_tick = Instant::now() - tick_rate;
                 }
-                AppAction::RefreshGit => {
-                    let cwds: Vec<String> = app
-                        .snapshot
-                        .sessions
-                        .iter()
-                        .map(|s| s.cwd.clone())
-                        .collect();
-                    let _ = git_req_tx.send(cwds);
-                    last_git_trigger = Instant::now();
-                }
             }
         }
 
@@ -912,7 +834,6 @@ mod tests {
                 addr: "::".to_string(),
                 pid: 101,
             }],
-            workspace_dirty_files: Some(3),
             processes: vec![
                 ProcessInfo {
                     pid: 100,
@@ -947,7 +868,7 @@ mod tests {
     #[test]
     fn t_tui_001_navigation_clamping_and_process_tree_badges() {
         let snap = StatusSnapshot {
-            schema_version: 2,
+            schema_version: SCHEMA_VERSION,
             timestamp: "2026-12-06T18:50:00+08:00".to_string(),
             sessions: vec![
                 sample_session("alpha", SessionStatus::Normal),
@@ -977,7 +898,7 @@ mod tests {
 
         // Shrink snapshot to empty -> indices clamp safely to 0
         app.update_snapshot(StatusSnapshot {
-            schema_version: 2,
+            schema_version: SCHEMA_VERSION,
             timestamp: String::new(),
             sessions: Vec::new(),
         });
@@ -999,7 +920,7 @@ mod tests {
     #[test]
     fn t_tui_003_k_key_sigterm_then_sigkill_escalation() {
         let snap = StatusSnapshot {
-            schema_version: 2,
+            schema_version: SCHEMA_VERSION,
             timestamp: String::new(),
             sessions: vec![sample_session("alpha", SessionStatus::Normal)],
         };
@@ -1044,7 +965,7 @@ mod tests {
     #[test]
     fn t_tui_004_c_children_sweep_and_k_confirmation_flow() {
         let snap = StatusSnapshot {
-            schema_version: 2,
+            schema_version: SCHEMA_VERSION,
             timestamp: String::new(),
             sessions: vec![sample_session("alpha", SessionStatus::Normal)],
         };
@@ -1076,9 +997,9 @@ mod tests {
 
     /// Spec: T-TUI-005
     #[test]
-    fn t_tui_005_refresh_quit_and_test_backend_rendering() {
+    fn t_tui_005_quit_and_test_backend_rendering() {
         let snap = StatusSnapshot {
-            schema_version: 2,
+            schema_version: SCHEMA_VERSION,
             timestamp: String::new(),
             sessions: vec![
                 sample_session("alpha", SessionStatus::Normal),
@@ -1087,11 +1008,6 @@ mod tests {
             ],
         };
         let mut app = TuiApp::new(snap);
-
-        assert_eq!(
-            app.handle_key(key(KeyCode::Char('r'))),
-            AppAction::RefreshGit
-        );
 
         let backend = TestBackend::new(110, 30);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -1111,10 +1027,11 @@ mod tests {
         assert!(rendered.contains(":3000"));
         assert!(rendered.contains("[root]"));
         assert!(rendered.contains("[orphan]"));
+        assert!(!rendered.contains("DIRTY"));
 
         // Also render empty snapshot without panicking
         app.update_snapshot(StatusSnapshot {
-            schema_version: 2,
+            schema_version: SCHEMA_VERSION,
             timestamp: String::new(),
             sessions: Vec::new(),
         });
@@ -1122,37 +1039,5 @@ mod tests {
 
         assert_eq!(app.handle_key(key(KeyCode::Char('q'))), AppAction::None);
         assert!(app.should_quit);
-    }
-
-    /// Spec: T-TUI-006
-    #[test]
-    fn t_tui_006_git_refresh_empty_fallback_and_completion_notice() {
-        let mut empty_app = TuiApp::new(StatusSnapshot {
-            schema_version: 2,
-            timestamp: String::new(),
-            sessions: Vec::new(),
-        });
-        assert_eq!(
-            empty_app.handle_key(key(KeyCode::Char('r'))),
-            AppAction::None
-        );
-        assert!(!empty_app.git_refreshing);
-        assert!(empty_app.notice.contains("No active sessions"));
-
-        let mut active_app = TuiApp::new(StatusSnapshot {
-            schema_version: 2,
-            timestamp: String::new(),
-            sessions: vec![sample_session("alpha", SessionStatus::Normal)],
-        });
-        assert_eq!(
-            active_app.handle_key(key(KeyCode::Char('r'))),
-            AppAction::RefreshGit
-        );
-        assert!(active_app.git_refreshing);
-        assert!(active_app.notice.contains("Refreshing"));
-
-        active_app.on_git_refreshed(1);
-        assert!(!active_app.git_refreshing);
-        assert!(active_app.notice.contains("refreshed (1 repo(s))"));
     }
 }

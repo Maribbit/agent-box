@@ -65,7 +65,7 @@ use windows_sys::Win32::System::Threading::{
 
 use crate::collector::{
     CollectOptions, CollectorError, CollectorPaths, MemoryMetrics, PortBinding, ProcessInfo,
-    SessionSnapshot, StatusSnapshot, TasksMetrics, WindowsTcpListenerRow, collect_git_dirty_counts,
+    SCHEMA_VERSION, SessionSnapshot, StatusSnapshot, TasksMetrics, WindowsTcpListenerRow,
     evaluate_health, parse_windows_tcp_listeners,
 };
 use crate::config::{DEFAULT_WARN_RATIO, EffectivePolicy, OomPolicy, cpu_quota_to_windows_rate};
@@ -1000,7 +1000,6 @@ pub fn collect_windows_sessions(
                 memory,
                 tasks,
                 ports: Vec::new(),
-                workspace_dirty_files: None,
                 processes,
             });
         }
@@ -1037,26 +1036,6 @@ pub fn collect_windows_sessions(
         }
     }
 
-    // Attach workspace Git dirty counts
-    let owned_git;
-    let git_by_cwd = if let Some(cached) = options.cached_git {
-        Some(cached)
-    } else if options.include_git {
-        let cwds: Vec<String> = sessions.iter().map(|s| s.cwd.clone()).collect();
-        owned_git = collect_git_dirty_counts(&cwds, options.git_timeout);
-        Some(&owned_git)
-    } else {
-        None
-    };
-
-    if let Some(git_map) = git_by_cwd {
-        for s in &mut sessions {
-            if let Some(&dirty) = git_map.get(&s.cwd) {
-                s.workspace_dirty_files = dirty;
-            }
-        }
-    }
-
     sessions.sort_by(|a, b| match (&a.created_at, &b.created_at) {
         (Some(ca), Some(cb)) => ca.cmp(cb).then_with(|| a.id.cmp(&b.id)),
         (Some(_), None) => std::cmp::Ordering::Less,
@@ -1065,7 +1044,7 @@ pub fn collect_windows_sessions(
     });
 
     Ok(StatusSnapshot {
-        schema_version: 2,
+        schema_version: SCHEMA_VERSION,
         timestamp: now_rfc3339(),
         sessions,
     })

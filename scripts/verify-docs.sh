@@ -98,6 +98,7 @@ perl -e '
       while (<$fh>) {
         $in_code = !$in_code if /^```/;
         next if $in_code;
+        next if /\bDeprecated\b/i;
         while (/\b(T-[A-Z]{2,4}-[0-9]{3})\b/g) {
           if (!$seen{$1}++) {
             push @ordered, $1;

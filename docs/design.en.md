@@ -11,7 +11,7 @@
 It solves two core operational problems:
 
 1. **OOM Isolation & Host Protection (Resource Guardrails)**: Wraps every session in kernel-enforced memory, swap/commit, process/task-count, and CPU guardrails across memory-constrained WSL2, Linux, and Windows workstations, preventing a single runaway build, test runner, or memory leak from freezing the host or crashing IDE remote servers.
-2. **Blast-Radius Visibility & Tiered Cleanup (Session Operations)**: Reveals in real time which child/orphan processes a session has spawned, which ports it is listening on, and how many workspace files are dirty in Git—supporting targeted single-process kill, children-only cleanup (preserving the main Agent chat), and **unified automatic full-tree teardown when the root process exits**.
+2. **Blast-Radius Visibility & Tiered Cleanup (Session Operations)**: Reveals in real time which child/orphan processes a session has spawned and which ports it is listening on—supporting targeted single-process kill, children-only cleanup (preserving the main Agent chat), and **unified automatic full-tree teardown when the root process exits**.
 
 ### 1.1 Ecosystem Differentiation
 
@@ -139,11 +139,6 @@ Reads from `/sys/fs/cgroup/user.slice/user-$UID.slice/user@$UID.service/app.slic
 * Matches `socket:[<inode>]` symlinks across `/proc/<pid>/fd/*` for PIDs in $S$ to bind `port <-> pid`.
 * Applies independent lower-frequency throttling (e.g., every 2–3s) for FD scans so high-FD watcher processes never slow down TUI rendering.
 
-#### 3.3.4 Workspace Git Blast Radius
-
-* Deduplicates `cwd` across active sessions and runs `git status --porcelain` asynchronously with a timeout guard to avoid blocking on large monorepos.
-* Exposed explicitly as `workspace_dirty_files` to clarify that it reflects workspace-wide dirty state rather than single-session exclusive edits.
-
 ### 3.4 Control & Cleanup Module (Controller)
 
 Provides three graduated levels of intervention:
@@ -152,13 +147,13 @@ Provides three graduated levels of intervention:
 2. **Children-Only Cleanup (`--children-only`)**: Sends `SIGTERM` (escalating to `SIGKILL` on timeout or `--force`) to all session processes except `root_pid`, sweeping hung test runners or orphan dev servers **without interrupting the active Agent conversation**.
 3. **Full Session Teardown**: Invokes `systemctl --user stop <unit>`, instructing the kernel to terminate every process in the cgroup—including `nohup`, `setsid`, and `double-fork` descendants—and removes session metadata.
 
-### 3.5 Data Contract (JSON Schema v2)
+### 3.5 Data Contract (JSON Schema v3)
 
 `agent-box status --json` serves as the canonical data contract consumed by both the built-in TUI and external integrations:
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "timestamp": "2026-12-06T15:45:00+08:00",
   "sessions": [
     {
@@ -190,7 +185,6 @@ Provides three graduated levels of intervention:
         { "port": 3000, "proto": "tcp6", "addr": "::", "pid": 1305 },
         { "port": 5173, "proto": "tcp", "addr": "127.0.0.1", "pid": 1420 }
       ],
-      "workspace_dirty_files": 4,
       "processes": [
         { "pid": 1240, "ppid": 195, "cmd": "claude", "rss_bytes": 209715200, "is_orphan": false },
         { "pid": 1305, "ppid": 1240, "cmd": "node vite", "rss_bytes": 1400897536, "is_orphan": false },
@@ -227,9 +221,9 @@ warn_ratio = 0.75          # anon / memory_max warning threshold
 
 #### 3.6.3 Built-in TUI (`agent-box top`)
 
-* **Upper Pane (Session Overview)**: Session ID, dual-segment memory bar (highlighted `anon` working set + dimmed `file` cache), PSI/health indicator, process count (with orphan count), listening ports, and `Workspace Dirty` file count.
+* **Upper Pane (Session Overview)**: Session ID, dual-segment memory bar (highlighted `anon` working set + dimmed `file` cache), PSI/health indicator, process count (with orphan count), and listening ports.
 * **Lower Pane (Selected Session Process Tree)**: Hierarchical tree showing PID, badges (`[root]` / `[orphan]`), per-process RSS, bound ports, and command line.
-* **Keybindings**: `k` terminate selected process, `c` sweep children/orphans only, `K` tear down entire session, `r` refresh Git status, `q` quit.
+* **Keybindings**: `k` terminate selected process, `c` sweep children/orphans only, `K` tear down entire session, `q` quit.
 
 ---
 
@@ -251,12 +245,10 @@ warn_ratio = 0.75          # anon / memory_max warning threshold
    * Implement `kill` (full teardown + `--children-only` sweep).
 2. **Phase 2: Built-in TUI & Complete Observability**
    * Add `/proc/net/tcp` + `/proc/net/tcp6` socket mapping with rate-limited FD scans.
-   * Add deduplicated asynchronous `git status` collection.
    * Build `agent-box top` interactive TUI (dual-color memory bar, orphan badges, `k`/`c`/`K` controls, health alerts).
 3. **Phase 3: Ecosystem Composition & Extensions**
    * **Orthogonal Sandbox Composition**: Seamless wrapping of external security sandboxes (e.g., `agent-box run -- srt -- claude`) without duplicating `bwrap`.
-   * **Worktree Awareness**: Detect `git worktree` checkouts and display branch names in overview panes.
-   * **Host Integrations**: Thin editor sidebar or terminal plugins consuming the `schema_version: 2` JSON contract.
+   * **Host Integrations**: Thin editor sidebar or terminal plugins consuming the `schema_version: 3` JSON contract.
 
 ### 4.3 Build & Distribution Strategy
 

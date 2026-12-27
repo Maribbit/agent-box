@@ -19,7 +19,7 @@ Running multiple Coding Agents (`claude`, `codex`, `opencode`, `gemini`, or cust
 
 * 🛡️ **Stop the runaway child, keep your conversation** — Enforces memory, swap/commit, process/task count, optional CPU quota, and `OOMPolicy=continue` by default: when a child process blows past the ceiling, the kernel stops *that child* without swap-thrashing your host or wiping out your main Agent chat.
 * 🔍 **Kernel truth, no page-cache false alarms** — Reads `cgroups v2` (`anon` working set vs. reclaimable `file` cache + Linux PSI `memory.pressure`) and `/proc` on Linux, or Named Job Objects / `PrivateUsage` / `GetExtendedTcpTable` directly on Windows.
-* 🧹 **Unified exit cleanup & full observability** — Track process trees (including detached orphans), listening TCP/TCPv6 ports, and workspace Git dirty counts. Sweep only child/orphan processes (`--children-only`) while running, and automatically tear down any lingering descendants when the root process exits on both Linux and Windows.
+* 🧹 **Unified exit cleanup & full observability** — Track process trees (including detached orphans) and listening TCP/TCPv6 ports with zero external subprocesses. Sweep only child/orphan processes (`--children-only`) while running, and automatically tear down any lingering descendants when the root process exits on both Linux and Windows.
 * 🔒 **Nesting & recursion guard** — Combines env vars with kernel-level detection (`/proc/self/cgroup` on Linux, `IsProcessInJob` on Windows). Defaults to `--nested passthrough` so calling `agent-box run` inside an existing session neither spawns escaping sibling scopes nor creates duplicate sessions.
 * 🧩 **Process-agnostic & composable** — Zero coupling to any specific Agent or security sandbox. Works with CLI Agents, builds, test suites, dev servers, or entire shells, and exports a versioned JSON contract (`status --json`).
 
@@ -75,7 +75,7 @@ agent-box run --name api-refactor --mem 2G --swap 0 --cpu 200% -- codex
 # Interactive dual-pane TUI task manager
 agent-box top
 
-# Snapshot table or Schema v2 JSON (for scripts / editor integrations)
+# Snapshot table or Schema v3 JSON (for scripts / editor integrations)
 agent-box status
 agent-box status --json
 
@@ -89,15 +89,15 @@ agent-box kill api-refactor
 Example `agent-box status` output:
 
 ```text
-SESSION                STATUS    MEM (ANON / MAX)     PROCS    PORTS            DIRTY  CWD
-api-refactor           normal    312.4M / 2.00G       3 (1o)   :3000,:5173      4      /home/dev/backend
+SESSION                STATUS    MEM (ANON / MAX)     PROCS    PORTS            CWD
+api-refactor           normal    312.4M / 2.00G       3 (1o)   :3000,:5173      /home/dev/backend
 ```
 
 ---
 
 ## Interactive TUI (`agent-box top`)
 
-`agent-box top` opens a dual-pane dashboard with a **Session Overview** on top (status badge, dual-color `anon` + `file` memory bar, PSI `some/full`, orphan count, listening ports, workspace dirty count) and a **Hierarchical Process Tree** below (`[root]` and `[orphan]` badges, per-PID RSS, bound ports, command line).
+`agent-box top` opens a dual-pane dashboard with a **Session Overview** on top (status badge, dual-color `anon` + `file` memory bar, PSI `some/full`, orphan count, listening ports) and a **Hierarchical Process Tree** below (`[root]` and `[orphan]` badges, per-PID RSS, bound ports, command line).
 
 | Key | Action |
 | :--- | :--- |
@@ -106,7 +106,6 @@ api-refactor           normal    312.4M / 2.00G       3 (1o)   :3000,:5173      
 | `k` | Send `SIGTERM` to selected PID (press `k` again on the same PID to escalate to `SIGKILL`) |
 | `c` | Sweep children & orphans of selected session (`--children-only`, keeps main Agent alive) |
 | `K` | Tear down entire session (asks for `y` / `Enter` confirmation first) |
-| `r` | Trigger immediate asynchronous Git workspace refresh |
 | `q` / `Ctrl+C` | Quit and restore terminal cleanly |
 
 ---

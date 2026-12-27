@@ -15,7 +15,7 @@
 ### 2.1 双面板布局与视觉元素
 
 1. **顶部标题与通知栏**：展示应用标题、当前活跃会话数、以及最新操作反馈或高危操作二次确认提示。
-2. **上半区（会话总览）**：展示会话 ID、状态灯（`normal` 绿 / `warning` 黄 / `critical` 红）、**双色内存进度条**（高亮 `anon` 工作集 + 暗色 `file` 缓存占 `max` 比例）、PSI（`some`/`full`）、进程数与孤儿计数、监听端口列表、以及 `Workspace Dirty` 改动数。
+2. **上半区（会话总览）**：展示会话 ID、状态灯（`normal` 绿 / `warning` 黄 / `critical` 红）、**双色内存进度条**（高亮 `anon` 工作集 + 暗色 `file` 缓存占 `max` 比例）、PSI（`some`/`full`）、进程数与孤儿计数、以及监听端口列表。
 3. **下半区（当前选中会话进程树）**：按父子关系递归构建缩进树（根进程置顶，含 `[root]` / `[orphan]` 徽章），展示 PID、单进程 RSS、该 PID 绑定的监听端口及完整命令行。
 4. **底部快捷键提示栏**：清晰标明导航与操作按键。
 
@@ -34,9 +34,6 @@
 * `K`（整组连根清场，带二次确认）：
   * 按下 `K` 进入确认态（`ConfirmFullKill`），状态栏高亮提示 `Press y/Enter to stop <id>, any other key to cancel`。
   * 仅在收到 `y` / `Y` / `Enter` 时执行整组清场；收到 `Esc` / `n` 或其他任意键则取消并退出确认态。
-* `r`（手动刷新 Git）：
-  * 若当前无活跃会话（`sessions` 为空），提示 `No active sessions to refresh` 且不触发后台刷新；
-  * 否则设置刷新中提示并触发后台异步工作区 Git 刷新；后台结果返回后自动将状态栏从“刷新中”更新为完成提示（不滞留）。
 * `q` / `Ctrl+C`：设置退出标记，经由 RAII 终端守卫恢复常规屏幕与原始终端模式后干净退出。
 
 ### 2.4 双色内存条分段比例计算
@@ -48,7 +45,7 @@
 
 ## 3. 边界条件与错误处理
 
-* 端口 FD 扫描在 TUI 主循环中按独立低频节流（默认每 2 秒更新一次）；Git 脏文件数在后台线程异步刷新（默认每 10 秒及按 `r` 时触发），绝不阻塞按键响应与 UI 渲染。
+* 端口 FD 扫描在 TUI 主循环中按独立低频节流（默认每 2 秒更新一次），绝不阻塞按键响应与 UI 渲染。
 * 当任何控制动作返回错误（如会话已消失或 `root_pid` 不可用），将可读错误显示在顶部状态栏，不崩溃退出 TUI。
 * 即使会话列表为空或终端尺寸极小，渲染器均须安全绘制不 panic。
 
@@ -60,5 +57,5 @@
 | `T-TUI-002` | 双色内存进度条分段宽度与溢出保护 | 测试正常比例、`anon+file > max` 溢出、以及 `max=None` 场景 | 返回精确 `(anon_cells, file_cells)` 且始终满足 `anon_cells + file_cells <= width` | `t_tui_002_` |
 | `T-TUI-003` | `k` 键首次 `SIGTERM` 与二次升级 `SIGKILL` | 选中某子进程后连续两次输入 `k`（及切换选中后输入 `k`） | 首次产出 `KillPid { force: false }`，第二次同 PID 产出 `KillPid { force: true }`，切换目标后重置 | `t_tui_003_` |
 | `T-TUI-004` | `c` 键清子进程与 `K` 键二次确认/取消流 | 分别输入 `c`、`K -> Esc`、`K -> y` | `c` 产出 `SweepChildren`；`K -> Esc` 取消且无控制动作；`K -> y` 产出 `FullTeardown` | `t_tui_004_` |
-| `T-TUI-005` | `r`/`q` 按键响应与 `TestBackend` 全状态渲染 | 输入 `r`、`q`，并用 `ratatui::TestBackend` 渲染空态、正常/预警/严重态快照 | `r` 产出 `RefreshGit`、`q` 置位 `should_quit`；缓冲区无 panic 且包含会话名、端口与状态文本 | `t_tui_005_` |
-| `T-TUI-006` | `r` 键空会话兜底与刷新完成状态回落 | 空会话时按 `r`；有会话按 `r` 后触发 `on_git_refreshed` 回调 | 空会话返回 `AppAction::None` 并提示无活跃会话；有会话回调后清除“刷新中”提示并更新为已完成 | `t_tui_006_` |
+| `T-TUI-005` | `q` 按键响应与 `TestBackend` 全状态渲染 | 输入 `q`，并用 `ratatui::TestBackend` 渲染空态、正常/预警/严重态快照 | `q` 置位 `should_quit`；缓冲区无 panic 且包含会话名、端口与状态文本（不含 `DIRTY` 列） | `t_tui_005_` |
+| `T-TUI-006` | Deprecated — Git 刷新快捷键 `r` 已移除 | — | — | — |

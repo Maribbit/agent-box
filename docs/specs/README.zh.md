@@ -19,9 +19,9 @@
 | `CFG` | 配置与会话命名 | [config.zh.md](./config.zh.md) / [config.en.md](./config.en.md) | 跨平台 `config.toml` 解析、容量单位换算、CPU 配额换算、`nested_policy`、CLI 覆盖优先级、默认会话名与平台 unit 映射 | 已实现 (跨平台) |
 | `DOC` | 环境自检 | [doctor.zh.md](./doctor.zh.md) / [doctor.en.md](./doctor.en.md) | Linux/WSL2（`cgroup2`、systemd 委托、控制器、PSI、Swap）与 Windows（Job Object、版本、内存、VT、运行态目录）诊断及修复建议 | 已实现 (跨平台) |
 | `RUN` | 启动器与护栏 | [launcher.zh.md](./launcher.zh.md) / [launcher.en.md](./launcher.en.md) | Linux `systemd-run` 与 Windows Job Object 启动、嵌套防护、TTY/Console 保护、统一退出自动清场、元数据生命周期 | 已实现 (跨平台) |
-| `COL` | 采集器与状态判定 | [collector.zh.md](./collector.zh.md) / [collector.en.md](./collector.en.md) | Linux cgroup/`/proc` 与 Windows Job Object/Win32 采集、进程树与孤儿判定、监听端口映射、Git 状态、元数据 GC | 已实现 (跨平台) |
+| `COL` | 采集器与状态判定 | [collector.zh.md](./collector.zh.md) / [collector.en.md](./collector.en.md) | Linux cgroup/`/proc` 与 Windows Job Object/Win32 纯内核态采集、进程树与孤儿判定、端口映射、元数据 GC | 已实现 (跨平台) |
 | `CTL` | 分级控制器 | [controller.zh.md](./controller.zh.md) / [controller.en.md](./controller.en.md) | 跨平台目标解析、单 PID 点杀、仅清理子进程（`--children-only`）、整组 scope / Job 清场 | 已实现 (跨平台) |
-| `CLI` | 命令行与 JSON 契约 | [cli.zh.md](./cli.zh.md) / [cli.en.md](./cli.en.md) | CLI 参数解析（含 `--nested`）、退出码约定、`status --json` Schema v2 序列化契约 | 已实现 (跨平台) |
+| `CLI` | 命令行与 JSON 契约 | [cli.zh.md](./cli.zh.md) / [cli.en.md](./cli.en.md) | CLI 参数解析（含 `--nested`、`update`）、退出码约定、`status --json` Schema v3 序列化契约 | 已实现 (跨平台) |
 | `TUI` | 交互式终端界面 | [tui.zh.md](./tui.zh.md) / [tui.en.md](./tui.en.md) | `top` 视图状态机、双色内存条渲染、跨平台快捷键交互与确认流 | 已实现 (跨平台) |
 | `UPD` | 更新与版本管理 | [updater.zh.md](./updater.zh.md) / [updater.en.md](./updater.en.md) | 安装来源识别、零依赖 `update` 子命令委派、Windows `.exe.old` 暂存回滚与清理 | 已实现 (跨平台) |
 

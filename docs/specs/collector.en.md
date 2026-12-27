@@ -6,7 +6,7 @@
 
 ## 1. Scope & Responsibilities
 
-The `COL` module reads kernel state without spawning process-inspection subprocesses (Linux `cgroups v2` + `/proc` + `/proc/net/tcp{,6}`, or Windows Named Job Objects + Win32 APIs), assembling active session snapshots (memory breakdown, PSI pressure, process tree with orphan detection, listening ports, and health classification), supplementing workspace Git dirty counts via deduplicated timeout-guarded `git status --porcelain`, and garbage-collecting stale metadata.
+The `COL` module reads kernel state directly with **zero external subprocesses** (Linux `cgroups v2` + `/proc` + `/proc/net/tcp{,6}`, or Windows Named Job Objects + Win32 APIs), assembling active session snapshots (memory breakdown, PSI pressure, process tree with orphan detection, listening ports, and health classification), and garbage-collecting stale metadata.
 
 ## 2. Normative Rules & Behavior
 
@@ -48,13 +48,7 @@ The `COL` module reads kernel state without spawning process-inspection subproce
 2. Inspect `<proc_root>/<pid>/fd/*` symlinks for active PIDs, matching `socket:[<inode>]` targets to bind `(port, proto, addr, pid)`, sorted by `(port, proto, pid)` and deduplicated.
 3. Support collection options to skip or rate-limit FD scans independently (keeping high-frequency TUI ticks fast).
 
-### 2.5 Workspace Git Blast Radius (Deduplicated & Timeout-Guarded)
-
-1. Deduplicate non-empty session `cwd` values and execute `git -C <cwd> status --porcelain` with a timeout guard (default 2s).
-2. Count non-empty output lines as `Some(count)` for Git repositories; gracefully degrade to `None` for non-Git directories, missing paths, or timeouts without failing snapshot collection.
-3. Accept externally cached asynchronous `cwd -> Option<u64>` maps so TUI rendering never blocks on Git I/O.
-
-### 2.6 Native Windows Collection Rules
+### 2.5 Native Windows Collection Rules
 
 1. **Session Discovery & Metadata GC**: Scan `*.json` in the runtime directory and attempt `OpenJobObjectW(JOB_OBJECT_QUERY, ...)` on `Local\agent-box-<id>`. If opening fails AND `root_pid` is no longer alive, delete the stale JSON file automatically.
 2. **Process List & Metrics**:
@@ -80,6 +74,6 @@ The `COL` module reads kernel state without spawning process-inspection subproce
 | `T-COL-005` | Transient `/proc/<pid>` disappearance (`ENOENT`) tolerance | `cgroup.procs` lists a vanished PID lacking `/proc/<pid>` | Collection returns `Ok`, skips missing PID, and returns remaining processes intact | `t_col_005_` |
 | `T-COL-006` | Startup race preserves metadata while `root_pid` is alive | Runtime has `starting.json` (`root_pid=400`), scope dir absent, `/proc/400` alive | `starting.json` is preserved and not deleted by GC | `t_col_006_` |
 | `T-COL-007` | `/proc/net/tcp{,6}` LISTEN parsing & PID FD binding | Synthetic `tcp`/`tcp6` (both `0A` LISTEN and `01` ESTABLISHED) plus PID `fd` symlinks to `socket:[inode]` | Decodes IPv4 (`127.0.0.1`) & IPv6 (`::`/`::1`) LISTEN ports bound to PIDs and ignores non-LISTEN rows | `t_col_007_` |
-| `T-COL-008` | Deduplicated Git dirty count & non-repo fallback | Clean temp Git repo, dirty repo with modified/untracked files, and non-Git directory | Returns `Some(0)` for clean repo, exact count for dirty repo, `None` for non-Git dir, deduplicating shared CWDs | `t_col_008_` |
+| `T-COL-008` | Deprecated — Git dirty count removed (pure kernel-state collection) | — | — | — |
 | `T-COL-009` | Windows TCP/TCPv6 listener table parsing & PID filtering | Synthetic IPv4/IPv6 listener rows (matching, unrelated, and duplicate entries) | Retains only target PIDs sorted and deduplicated by `(port, proto, addr, pid)` | `t_col_009_` |
 | `T-COL-010` | Live Windows Job Object collection & stale metadata GC | Live Named Job Object with metadata plus one stale JSON file on Windows | Collects active session memory/process details and garbage-collects stale JSON | `t_col_010_` |

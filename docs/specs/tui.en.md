@@ -15,7 +15,7 @@ This module consumes snapshots from `COL` and invokes `CTL` actions; it never pa
 ### 2.1 Dual-Pane Layout & Visual Elements
 
 1. **Header & Status Bar**: Displays app title, active session count, and the latest action notice or confirmation prompt.
-2. **Upper Pane (Session Overview)**: Shows session ID, health badge (`normal` green / `warning` yellow / `critical` red), **dual-segment memory bar** (highlighted `anon` working set + dimmed `file` cache relative to `max`), PSI (`some`/`full`), process & orphan counts, listening ports, and `Workspace Dirty` count.
+2. **Upper Pane (Session Overview)**: Shows session ID, health badge (`normal` green / `warning` yellow / `critical` red), **dual-segment memory bar** (highlighted `anon` working set + dimmed `file` cache relative to `max`), PSI (`some`/`full`), process & orphan counts, and listening ports.
 3. **Lower Pane (Selected Session Process Tree)**: Renders a hierarchical indented tree (`root_pid` first, with `[root]` / `[orphan]` badges), PID, per-process RSS, PID-bound ports, and full command line.
 4. **Footer Keybinding Bar**: Lists navigation and control shortcuts.
 
@@ -34,9 +34,6 @@ This module consumes snapshots from `COL` and invokes `CTL` actions; it never pa
 * `K` (Full Session Teardown with Confirmation):
   * Enters `ConfirmFullKill` state displaying `Press y/Enter to stop <id>, any other key to cancel`.
   * Executes full teardown only on `y` / `Y` / `Enter`; cancels cleanly on `Esc` / `n` or any other key.
-* `r` (Manual Git Refresh):
-  * When zero sessions are active (`sessions` is empty), display `No active sessions to refresh` and return `AppAction::None` without dispatching a background job.
-  * Otherwise set the refreshing notice and trigger an asynchronous Git refresh; once the worker returns, automatically transition the notice from "Refreshing..." to completion so it never gets stuck.
 * `q` / `Ctrl+C`: Sets `should_quit = true`, allowing the RAII terminal guard to leave alternate screen and restore raw mode cleanly.
 
 ### 2.4 Dual-Segment Memory Bar Math
@@ -48,7 +45,7 @@ Given `anon_bytes`, `file_bytes`, `max_bytes`, and total bar width `width`:
 
 ## 3. Edge Cases & Error Handling
 
-* Port FD scans are rate-limited independently inside the TUI event loop (default every 2s); Git dirty counts refresh asynchronously on a background worker thread (default every 10s and on `r`) so UI rendering and key input never block.
+* Port FD scans are rate-limited independently inside the TUI event loop (default every 2s) so UI rendering and key input never block.
 * Control errors (e.g., vanished session or missing `root_pid`) display cleanly in the header status banner without crashing the TUI.
 * Empty snapshots and very small terminal viewports render safely without panicking.
 
@@ -60,5 +57,5 @@ Given `anon_bytes`, `file_bytes`, `max_bytes`, and total bar width `width`:
 | `T-TUI-002` | Dual-segment memory bar width & overflow clamping | Normal ratio, overflow `anon+file > max`, and `max=None` | Returns exact `(anon_cells, file_cells)` always satisfying `anon_cells + file_cells <= width` | `t_tui_002_` |
 | `T-TUI-003` | `k` key `SIGTERM` then `SIGKILL` escalation | Press `k` twice on same PID, then move selection and press `k` | First yields `KillPid { force: false }`, second yields `KillPid { force: true }`, moving selection resets escalation | `t_tui_003_` |
 | `T-TUI-004` | `c` children sweep & `K` confirmation/cancellation flow | Send `c`, `K -> Esc`, and `K -> y` | `c` yields `SweepChildren`; `K -> Esc` cancels with no action; `K -> y` yields `FullTeardown` | `t_tui_004_` |
-| `T-TUI-005` | `r`/`q` keys & `TestBackend` multi-state rendering | Send `r`, `q`, and render empty, normal/warning/critical snapshots via `ratatui::TestBackend` | `r` yields `RefreshGit`, `q` sets `should_quit`; buffer renders without panic showing session IDs, ports, and status | `t_tui_005_` |
-| `T-TUI-006` | `r` key empty-session fallback & completion notice reset | Press `r` with 0 sessions; press `r` with active session then invoke `on_git_refreshed` | Empty session returns `AppAction::None` with clear notice; active session transitions out of "Refreshing..." upon callback | `t_tui_006_` |
+| `T-TUI-005` | `q` key & `TestBackend` multi-state rendering | Send `q` and render empty, normal/warning/critical snapshots via `ratatui::TestBackend` | `q` sets `should_quit`; buffer renders without panic showing session IDs, ports, and status (no `DIRTY` column) | `t_tui_005_` |
+| `T-TUI-006` | Deprecated — Git refresh key `r` removed | — | — | — |

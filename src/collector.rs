@@ -1,11 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use thiserror::Error;
@@ -17,25 +14,19 @@ use crate::paths::{
     now_rfc3339,
 };
 
-pub const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(2);
+pub const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub struct CollectOptions<'a> {
     pub include_ports: bool,
-    pub include_git: bool,
-    pub git_timeout: Duration,
     pub cached_ports: Option<&'a HashMap<u32, Vec<PortBinding>>>,
-    pub cached_git: Option<&'a HashMap<String, Option<u64>>>,
 }
 
 impl Default for CollectOptions<'_> {
     fn default() -> Self {
         Self {
             include_ports: true,
-            include_git: true,
-            git_timeout: DEFAULT_GIT_TIMEOUT,
             cached_ports: None,
-            cached_git: None,
         }
     }
 }
@@ -85,7 +76,6 @@ pub struct SessionSnapshot {
     pub memory: MemoryMetrics,
     pub tasks: TasksMetrics,
     pub ports: Vec<PortBinding>,
-    pub workspace_dirty_files: Option<u64>,
     pub processes: Vec<ProcessInfo>,
 }
 
@@ -519,101 +509,6 @@ pub fn collect_ports_for_pids(
     result
 }
 
-/// Runs `git -C <cwd> status --porcelain` with a hard timeout, returning `Some(dirty_lines)` or `None`.
-pub fn query_git_dirty_count(cwd: &Path, timeout: Duration) -> Option<u64> {
-    if !cwd.is_dir() {
-        return None;
-    }
-    let mut child = Command::new("git")
-        .args(["-C"])
-        .arg(cwd)
-        .args(["status", "--porcelain"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-
-    let mut stdout = child.stdout.take()?;
-    let reader = thread::spawn(move || {
-        let mut buf = String::new();
-        let _ = stdout.read_to_string(&mut buf);
-        buf
-    });
-
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let output = reader.join().unwrap_or_default();
-                if !status.success() {
-                    return None;
-                }
-                let count = output.lines().filter(|l| !l.trim().is_empty()).count() as u64;
-                return Some(count);
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = reader.join();
-                    return None;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
-                return None;
-            }
-        }
-    }
-}
-
-/// Deduplicates non-empty CWDs and queries Git dirty file counts in parallel.
-pub fn collect_git_dirty_counts(
-    cwds: &[String],
-    timeout: Duration,
-) -> HashMap<String, Option<u64>> {
-    let unique: Vec<String> = {
-        let mut set = HashSet::new();
-        cwds.iter()
-            .filter(|c| !c.is_empty())
-            .filter(|c| set.insert((*c).clone()))
-            .cloned()
-            .collect()
-    };
-
-    let mut results = HashMap::with_capacity(unique.len());
-    if unique.is_empty() {
-        return results;
-    }
-    if unique.len() == 1 {
-        let cwd = unique.into_iter().next().unwrap();
-        let count = query_git_dirty_count(Path::new(&cwd), timeout);
-        results.insert(cwd, count);
-        return results;
-    }
-
-    let handles: Vec<_> = unique
-        .into_iter()
-        .map(|cwd| {
-            thread::spawn(move || {
-                let count = query_git_dirty_count(Path::new(&cwd), timeout);
-                (cwd, count)
-            })
-        })
-        .collect();
-
-    for h in handles {
-        if let Ok((cwd, count)) = h.join() {
-            results.insert(cwd, count);
-        }
-    }
-    results
-}
-
 /// Raw listener row produced by Windows `GetExtendedTcpTable`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowsTcpListenerRow {
@@ -783,7 +678,6 @@ pub fn collect_status_with_options(
             memory,
             tasks,
             ports: Vec::new(),
-            workspace_dirty_files: None,
             processes,
         });
     }
@@ -819,26 +713,6 @@ pub fn collect_status_with_options(
         }
     }
 
-    // Attach workspace Git dirty file counts (from cache or deduplicated query)
-    let owned_git;
-    let git_by_cwd = if let Some(cached) = options.cached_git {
-        Some(cached)
-    } else if options.include_git {
-        let cwds: Vec<String> = sessions.iter().map(|s| s.cwd.clone()).collect();
-        owned_git = collect_git_dirty_counts(&cwds, options.git_timeout);
-        Some(&owned_git)
-    } else {
-        None
-    };
-
-    if let Some(git_map) = git_by_cwd {
-        for s in &mut sessions {
-            if let Some(&dirty) = git_map.get(&s.cwd) {
-                s.workspace_dirty_files = dirty;
-            }
-        }
-    }
-
     sessions.sort_by(|a, b| match (&a.created_at, &b.created_at) {
         (Some(ca), Some(cb)) => ca.cmp(cb).then_with(|| a.id.cmp(&b.id)),
         (Some(_), None) => std::cmp::Ordering::Less,
@@ -847,7 +721,7 @@ pub fn collect_status_with_options(
     });
 
     Ok(StatusSnapshot {
-        schema_version: 2,
+        schema_version: SCHEMA_VERSION,
         timestamp: now_rfc3339(),
         sessions,
     })
@@ -1222,74 +1096,6 @@ mod tests {
         );
     }
 
-    /// Spec: T-COL-008
-    #[test]
-    fn t_col_008_deduplicated_git_dirty_counts_and_non_repo_fallback() {
-        let tmp = TempDir::new().unwrap();
-        let clean_repo = tmp.path().join("clean");
-        let dirty_repo = tmp.path().join("dirty");
-        let plain_dir = tmp.path().join("plain");
-        fs::create_dir_all(&clean_repo).unwrap();
-        fs::create_dir_all(&dirty_repo).unwrap();
-        fs::create_dir_all(&plain_dir).unwrap();
-
-        let init_repo = |dir: &Path| {
-            let status = Command::new("git")
-                .args(["init", "-q"])
-                .current_dir(dir)
-                .status()
-                .unwrap();
-            assert!(status.success());
-            Command::new("git")
-                .args(["config", "user.name", "test"])
-                .current_dir(dir)
-                .status()
-                .unwrap();
-            Command::new("git")
-                .args(["config", "user.email", "test@example.com"])
-                .current_dir(dir)
-                .status()
-                .unwrap();
-            fs::write(dir.join("a.txt"), "hello\n").unwrap();
-            Command::new("git")
-                .args(["add", "a.txt"])
-                .current_dir(dir)
-                .status()
-                .unwrap();
-            Command::new("git")
-                .args(["commit", "-q", "-m", "init"])
-                .current_dir(dir)
-                .status()
-                .unwrap();
-        };
-
-        init_repo(&clean_repo);
-        init_repo(&dirty_repo);
-        // Create 1 modified + 1 untracked file => 2 dirty entries
-        fs::write(dirty_repo.join("a.txt"), "modified\n").unwrap();
-        fs::write(dirty_repo.join("b.txt"), "untracked\n").unwrap();
-
-        let clean_str = clean_repo.display().to_string();
-        let dirty_str = dirty_repo.display().to_string();
-        let plain_str = plain_dir.display().to_string();
-
-        // Pass duplicate `dirty_str` to verify deduplication
-        let map = collect_git_dirty_counts(
-            &[
-                clean_str.clone(),
-                dirty_str.clone(),
-                dirty_str.clone(),
-                plain_str.clone(),
-            ],
-            DEFAULT_GIT_TIMEOUT,
-        );
-
-        assert_eq!(map.len(), 3);
-        assert_eq!(map.get(&clean_str).copied(), Some(Some(0)));
-        assert_eq!(map.get(&dirty_str).copied(), Some(Some(2)));
-        assert_eq!(map.get(&plain_str).copied(), Some(None));
-    }
-
     /// Spec: T-COL-009
     #[test]
     fn t_col_009_windows_tcp_listener_parsing_and_filtering() {
@@ -1416,7 +1222,6 @@ mod tests {
         };
         let opts = CollectOptions {
             include_ports: false,
-            include_git: false,
             ..CollectOptions::default()
         };
         let snap = collect_host_status_with_options(&paths, &opts).unwrap();

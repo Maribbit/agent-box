@@ -32,7 +32,7 @@ pub enum Commands {
     Run(RunArgs),
     /// Show active sessions, memory/PSI health, and process trees
     Status {
-        /// Output snapshot as Schema v2 JSON
+        /// Output snapshot as Schema v3 JSON
         #[arg(long)]
         json: bool,
     },
@@ -118,8 +118,8 @@ pub fn render_status_table(snapshot: &StatusSnapshot) -> String {
     }
 
     let mut out = format!(
-        "{:<22} {:<9} {:<20} {:<8} {:<16} {:<6} {}\n",
-        "SESSION", "STATUS", "MEM (ANON / MAX)", "PROCS", "PORTS", "DIRTY", "CWD"
+        "{:<22} {:<9} {:<20} {:<8} {:<16} {}\n",
+        "SESSION", "STATUS", "MEM (ANON / MAX)", "PROCS", "PORTS", "CWD"
     );
     for s in &snapshot.sessions {
         let status = match s.status {
@@ -152,15 +152,11 @@ pub fn render_status_table(snapshot: &StatusSnapshot) -> String {
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        let dirty_col = s
-            .workspace_dirty_files
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "-".to_string());
         let cwd_col = if s.cwd.is_empty() { "-" } else { &s.cwd };
 
         out.push_str(&format!(
-            "{:<22} {:<9} {:<20} {:<8} {:<16} {:<6} {}\n",
-            s.id, status, mem_col, proc_col, ports_col, dirty_col, cwd_col
+            "{:<22} {:<9} {:<20} {:<8} {:<16} {}\n",
+            s.id, status, mem_col, proc_col, ports_col, cwd_col
         ));
     }
     out
@@ -322,7 +318,9 @@ pub fn execute_cli() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collector::{MemoryMetrics, ProcessInfo, SessionSnapshot, TasksMetrics};
+    use crate::collector::{
+        MemoryMetrics, ProcessInfo, SCHEMA_VERSION, SessionSnapshot, TasksMetrics,
+    };
 
     /// Spec: T-CLI-001
     #[test]
@@ -366,9 +364,9 @@ mod tests {
 
     /// Spec: T-CLI-002
     #[test]
-    fn t_cli_002_status_json_schema_v2_contract() {
+    fn t_cli_002_status_json_schema_v3_contract() {
         let snap = StatusSnapshot {
-            schema_version: 2,
+            schema_version: SCHEMA_VERSION,
             timestamp: "2026-12-06T18:00:00+08:00".to_string(),
             sessions: vec![SessionSnapshot {
                 id: "backend-a3f1".to_string(),
@@ -396,7 +394,6 @@ mod tests {
                     max: Some(256),
                 },
                 ports: Vec::new(),
-                workspace_dirty_files: None,
                 processes: vec![
                     ProcessInfo {
                         pid: 1240,
@@ -418,13 +415,13 @@ mod tests {
 
         let val: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&snap).unwrap()).unwrap();
-        assert_eq!(val["schema_version"], 2);
+        assert_eq!(val["schema_version"], 3);
         assert_eq!(val["sessions"][0]["id"], "backend-a3f1");
         assert_eq!(val["sessions"][0]["status"], "warning");
         assert_eq!(val["sessions"][0]["memory"]["anon_bytes"], 1600);
         assert_eq!(val["sessions"][0]["memory"]["file_bytes"], 300);
         assert_eq!(val["sessions"][0]["ports"], serde_json::json!([]));
-        assert!(val["sessions"][0]["workspace_dirty_files"].is_null());
+        assert!(val["sessions"][0].get("workspace_dirty_files").is_none());
         assert_eq!(val["sessions"][0]["processes"][1]["is_orphan"], true);
     }
 
@@ -432,14 +429,14 @@ mod tests {
     #[test]
     fn t_cli_003_empty_sessions_json_and_table_rendering() {
         let empty = StatusSnapshot {
-            schema_version: 2,
+            schema_version: SCHEMA_VERSION,
             timestamp: "2026-12-06T18:00:00+08:00".to_string(),
             sessions: Vec::new(),
         };
 
         let val: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&empty).unwrap()).unwrap();
-        assert_eq!(val["schema_version"], 2);
+        assert_eq!(val["schema_version"], 3);
         assert_eq!(val["sessions"], serde_json::json!([]));
 
         let rendered = render_status_table(&empty);
@@ -448,7 +445,7 @@ mod tests {
 
     /// Spec: T-CLI-004
     #[test]
-    fn t_cli_004_top_subcommand_and_status_table_ports_git() {
+    fn t_cli_004_top_subcommand_and_status_table_ports() {
         let top_default = Cli::try_parse_from(["agent-box", "top"]).unwrap();
         assert_eq!(top_default.command, Commands::Top { interval_ms: 500 });
 
@@ -457,7 +454,7 @@ mod tests {
         assert_eq!(top_custom.command, Commands::Top { interval_ms: 1000 });
 
         let snap = StatusSnapshot {
-            schema_version: 2,
+            schema_version: SCHEMA_VERSION,
             timestamp: "2026-12-06T18:50:00+08:00".to_string(),
             sessions: vec![SessionSnapshot {
                 id: "web-1234".to_string(),
@@ -498,7 +495,6 @@ mod tests {
                         pid: 101,
                     },
                 ],
-                workspace_dirty_files: Some(4),
                 processes: vec![
                     ProcessInfo {
                         pid: 100,
@@ -520,9 +516,8 @@ mod tests {
 
         let table = render_status_table(&snap);
         assert!(table.contains("PORTS"));
-        assert!(table.contains("DIRTY"));
+        assert!(!table.contains("DIRTY"));
         assert!(table.contains(":3000,:5173"));
-        assert!(table.contains(" 4 "));
     }
 
     /// Spec: T-CLI-005

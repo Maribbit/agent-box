@@ -6,7 +6,7 @@
 
 ## 1. 范围与职责
 
-`COL` 模块负责无外部进程探测子命令地读取内核运行态（Linux `cgroups v2` + `/proc` + `/proc/net/tcp{,6}`，或 Windows Named Job Object + Win32 API），组装全量会话快照（含内存细分、PSI 压力、进程树与孤儿判定、端口归属、健康状态评级），并通过按 CWD 去重的异步/限时 `git status --porcelain` 补充工作区改动数，同时执行失效元数据自动回收（GC）。
+`COL` 模块负责**零外部子进程**地直接读取内核运行态（Linux `cgroups v2` + `/proc` + `/proc/net/tcp{,6}`，或 Windows Named Job Object + Win32 API），组装全量会话快照（含内存细分、PSI 压力、进程树与孤儿判定、端口归属、健康状态评级），并执行失效元数据自动回收（GC）。
 
 ## 2. 核心规则与行为定义
 
@@ -48,13 +48,7 @@
 2. 遍历活跃 PID 的 `<proc_root>/<pid>/fd/*` 符号链接目标，匹配 `socket:[<inode>]` 后绑定 `(port, proto, addr, pid)`，按 `(port, proto, pid)` 升序排序并去重。
 3. 支持通过采集选项按需跳过或独立低频节流（供 TUI 降低高频轮询 FD 开销）。
 
-### 2.5 工作区 Git 影响面（按 CWD 去重 + 限时保护）
-
-1. 对活跃会话的非空 `cwd` 去重后，针对每个唯一目录执行 `git -C <cwd> status --porcelain`（带超时保护，默认 2 秒）。
-2. 若目标目录处于 Git 仓库中，返回非空输出行数作为 `Some(count)`；若非 Git 仓库、目录不存在或执行超时，降级返回 `None`，不阻断其余采集。
-3. 在 TUI 等高频刷新场景下，支持外部传入异步缓存的 `cwd -> Option<u64>` 映射表，避免主渲染循环阻塞。
-
-### 2.6 原生 Windows 采集规则
+### 2.5 原生 Windows 采集规则
 
 1. **会话发现与元数据 GC**：扫描 runtime 目录 `*.json`，尝试 `OpenJobObjectW(JOB_OBJECT_QUERY, ...)` 打开 `Local\agent-box-<id>`；若无法打开且记录的 `root_pid` 已不再存活，则自动删除过期 JSON。
 2. **进程列表与指标**：
@@ -80,6 +74,6 @@
 | `T-COL-005` | `/proc/<pid>` 瞬时消失（`ENOENT`）容错 | `cgroup.procs` 包含一个无对应 `/proc/<pid>` 目录的刚退出 PID | 采集不报错返回 `Ok`，自动跳过已消失 PID 并完整返回其余进程 | `t_col_005_` |
 | `T-COL-006` | `systemd-run` 启动竞态期保护元数据不被 GC 误删 | runtime 含 `starting.json`（`root_pid=400`），其 scope 尚未建立但 `/proc/400` 存活 | `starting.json` 不被 GC 删除 | `t_col_006_` |
 | `T-COL-007` | `/proc/net/tcp{,6}` 监听端口解析与 PID FD 绑定 | 合成 `tcp`/`tcp6`（含 `0A` LISTEN 与 `01` ESTABLISHED）及进程 `fd` 指向 `socket:[inode]` | 精准解析 IPv4 (`127.0.0.1`) 与 IPv6 (`::`/`::1`) 监听端口并绑定到对应 PID，忽略非 LISTEN 条目 | `t_col_007_` |
-| `T-COL-008` | 按 CWD 去重的 Git 脏文件统计与非仓库降级 | 临时干净仓库、含修改/未跟踪文件的脏仓库、及普通非 Git 目录 | 干净仓库返回 `Some(0)`、脏仓库返回精确改动数、非 Git 目录返回 `None` 且共享 CWD 去重复用 | `t_col_008_` |
+| `T-COL-008` | Deprecated — Git 脏文件统计已移除（保持纯粹内核态采集） | — | — | — |
 | `T-COL-009` | Windows TCP/TCPv6 监听表解析与 PID 过滤 | 合成 IPv4/IPv6 原始监听行（含匹配与非目标 PID 及重复项） | 仅保留目标 PID 的监听端口并按 `(port, proto, addr, pid)` 排序去重 | `t_col_009_` |
 | `T-COL-010` | Windows 实测 Job Object 会话采集与过期元数据 GC | 在 Windows 上创建真实命名 Job Object 写入元数据并放置一条已死会话 JSON | 采集返回活跃会话及内存/进程详情，过期 JSON 被自动 GC 删除 | `t_col_010_` |
